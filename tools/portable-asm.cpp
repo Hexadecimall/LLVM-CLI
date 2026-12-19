@@ -4,6 +4,7 @@
 #include <array>
 #include <charconv>
 #include <cstdint>
+#include <deque>
 #include <istream>
 #include <optional>
 #include <sstream>
@@ -567,7 +568,8 @@ private:
   std::vector<Instruction> Code;
   std::vector<DataValue> DataValues;
   std::unordered_map<std::string, Position> Labels;
-  std::unordered_map<std::string, std::vector<LocalLabel>> LocalLabels;
+  std::unordered_map<std::string, std::deque<LocalLabel>> LocalLabels;
+  std::vector<Position *> PendingTextLabels;
   std::unordered_map<std::string, U64> Constants;
   std::unordered_map<std::string, std::pair<U64,U64>> DataSizes;
   bool Indirect = false;
@@ -586,6 +588,10 @@ private:
   U64 offset() const {
     if (Part == Text) return Code.size() + 1;
     return Part == Bss ? BssSize : Bytes[Part].size();
+  }
+  void selectSection(Section section) {
+    PendingTextLabels.clear();
+    Part = section;
   }
   void parseLine(std::string_view line);
   bool masmDirective(std::string_view line);
@@ -683,20 +689,20 @@ void Lowering::directive(std::string_view name, std::string_view args) {
     if (parts.empty()) throw std::runtime_error("expected a section name");
     const std::string_view segment(parts[0]);
     if (Source.OS == AssemblyOS::Darwin && parts.size() >= 2) {
-      if (segment == "__TEXT" && parts[1] == "__text") { Part = Text; return; }
+      if (segment == "__TEXT" && parts[1] == "__text") { selectSection(Text); return; }
       if (segment == "__TEXT" && (parts[1] == "__const" || parts[1] == "__cstring")) {
-        Part = ReadOnly;
+        selectSection(ReadOnly);
         return;
       }
-      if (segment == "__DATA" && parts[1] == "__data") { Part = Data; return; }
-      if (segment == "__DATA" && parts[1] == "__bss") { Part = Bss; return; }
+      if (segment == "__DATA" && parts[1] == "__data") { selectSection(Data); return; }
+      if (segment == "__DATA" && parts[1] == "__bss") { selectSection(Bss); return; }
     }
     name = args.substr(0,args.find_first_of(", \t"));
   }
-  if (name == ".text" || name.starts_with(".text.")) { Part = Text; return; }
-  if (name == ".rodata" || name.starts_with(".rodata.") || name == ".rdata" || name == ".const") { Part = ReadOnly; return; }
-  if (name == ".data" || name.starts_with(".data.")) { Part = Data; return; }
-  if (name == ".bss" || name.starts_with(".bss.") || name == ".data?") { Part = Bss; return; }
+  if (name == ".text" || name.starts_with(".text.")) { selectSection(Text); return; }
+  if (name == ".rodata" || name.starts_with(".rodata.") || name == ".rdata" || name == ".const") { selectSection(ReadOnly); return; }
+  if (name == ".data" || name.starts_with(".data.")) { selectSection(Data); return; }
+  if (name == ".bss" || name.starts_with(".bss.") || name == ".data?") { selectSection(Bss); return; }
   if (name == ".note.GNU-stack") return;
   const auto values = splitOperands(args);
   if (name == ".equ" || name == ".set") {
@@ -729,10 +735,17 @@ void Lowering::directive(std::string_view name, std::string_view args) {
                             static_cast<unsigned char>(fill));
     return;
   }
-  if (Part != Text && Part != Bss && (name == ".ascii" || name == ".asciz" || name == ".string")) {
+  if (Part != Bss && (name == ".ascii" || name == ".asciz" || name == ".string")) {
+    if (values.empty()) throw std::runtime_error("expected a string literal");
+    const Section section = Part == Text ? ReadOnly : Part;
+    auto &bytes = Bytes[section];
+    // Lift inline strings into data so their labels resolve to bytes, not instruction indices.
+    for (Position *label : PendingTextLabels)
+      *label = {section, bytes.size()};
+    PendingTextLabels.clear();
     for (const auto &value : values) {
-      appendString(Bytes[Part], value);
-      if (name != ".ascii") Bytes[Part].push_back(0);
+      appendString(bytes, value);
+      if (name != ".ascii") bytes.push_back(0);
     }
     return;
   }
@@ -755,10 +768,10 @@ bool Lowering::masmDirective(std::string_view line) {
   const auto name = line.substr(0, space);
   const auto args = space == std::string_view::npos ? std::string_view{} : trim(line.substr(space));
   const auto op = lowercase(name);
-  if (op == ".code") { Part = Text; return true; }
-  if (op == ".data") { Part = Data; return true; }
-  if (op == ".data?") { Part = Bss; return true; }
-  if (op == ".const") { Part = ReadOnly; return true; }
+  if (op == ".code") { selectSection(Text); return true; }
+  if (op == ".data") { selectSection(Data); return true; }
+  if (op == ".data?") { selectSection(Bss); return true; }
+  if (op == ".const") { selectSection(ReadOnly); return true; }
   if (op == "public" || op == "extern" || op == "extrn" || op == "externdef" ||
       op == "includelib" || op == "option" || op == ".x64" || op == ".endprolog" ||
       op == ".allocstack" || op == ".pushreg" || op == ".savereg" || op == ".setframe") return true;
@@ -847,7 +860,7 @@ bool Lowering::armasmDirective(std::string_view &line, bool columnLabel) {
       }
       else throw std::runtime_error("unsupported ARMASM AREA attribute '" + fields[i] + "'");
     }
-    Part = code ? Text : noinit ? Bss : readonly ? ReadOnly : Data;
+    selectSection(code ? Text : noinit ? Bss : readonly ? ReadOnly : Data);
     if (alignment > 1) directive(".balign", std::to_string(alignment));
     return true;
   }
@@ -910,10 +923,18 @@ void Lowering::parseLine(std::string_view line) {
     if (colon == std::string_view::npos || (space != std::string_view::npos && space < colon)) break;
     const auto name = line.substr(0, colon);
     const Position position{Part,offset()};
-    if (!name.empty() && name.find_first_not_of("0123456789") == std::string_view::npos)
-      LocalLabels[std::string(name)].push_back({Line,position});
-    else if (!symbol(name) || !Labels.emplace(std::string(name), position).second)
-      throw std::runtime_error("invalid or duplicate label '" + std::string(name) + "'");
+    Position *label;
+    if (!name.empty() && name.find_first_not_of("0123456789") == std::string_view::npos) {
+      label = &LocalLabels[std::string(name)].emplace_back(LocalLabel{Line, position}).At;
+    } else {
+      if (!symbol(name))
+        throw std::runtime_error("invalid label '" + std::string(name) + "'");
+      const auto [location, inserted] = Labels.emplace(std::string(name), position);
+      if (!inserted)
+        throw std::runtime_error("duplicate label '" + std::string(name) + "'");
+      label = &location->second;
+    }
+    if (Part == Text) PendingTextLabels.push_back(label);
     line = trim(line.substr(colon+1));
   }
   if (line.empty()) return;
@@ -922,6 +943,7 @@ void Lowering::parseLine(std::string_view line) {
   const auto args = space == std::string_view::npos ? std::string_view{} : trim(line.substr(space));
   if (op.starts_with('.') || op == "section") directive(op, args);
   else if (Part == Text) {
+    PendingTextLabels.clear();
     Instruction inst{Line, lowercase(op), splitOperands(args)};
     if (!arm() && !IntelSyntax.value_or(args.find_first_of("%$") == std::string_view::npos)) normalizeAtt(inst);
     Code.push_back(std::move(inst));

@@ -349,6 +349,14 @@ _start:
     jne 1b
     cmpq $6, (%r8)
     jne fail
+    leaq inline_alias(%rip), %r8
+    cmpb $65, (%r8)
+    jne fail
+    cmpb $0, 1(%r8)
+    jne fail
+    leaq following(%rip), %r8
+    cmpb $66, (%r8)
+    jne fail
     movl $1, %eax
     movl $1, %edi
     leaq message(%rip), %rsi
@@ -366,6 +374,9 @@ finish:
 twice:
     imull $2, %eax, %eax
     retq
+inline_alias:
+inline_string: .asciz "A"
+following: .ascii "B"
 ''')
             cases = (("arm64-macos", b"\xcf\xfa\xed\xfe"),
                      ("aarch64-linux-musl", b"\x7fELF"),
