@@ -78,6 +78,12 @@ The host cores import system libraries and ship their target headers and
 runtimes in the executable. Full tool inventory parity with macOS and stable
 installer assets remain pending on Linux and Windows.
 
+The public installers can install the x86-64 core preview. Both hosts include
+the bzip2 commands and bundled license notices. The Linux image also embeds
+`llvm-as`, `llvm-dis`, `llvm-link`, `FileCheck`, `clang-format`,
+`llvm-bcanalyzer`, `llvm-dwarfdump`, and `llvm-diff` as memory-loaded ELF
+modules. [Download the native core preview](https://github.com/Hexadecimall/LLVM-CLI/releases/tag/native-preview-23.1.6-2) · [Native tool validation](https://github.com/Hexadecimall/LLVM-CLI/actions/runs/50512604348)
+
 The [native probe run](https://github.com/Hexadecimall/LLVM-CLI/actions/runs/45874191759)
 executed locally cross-built C++ programs on Ubuntu 24.04 and Windows Server
 2022. Both passed constructor/destructor, exception, thread, and thread-local

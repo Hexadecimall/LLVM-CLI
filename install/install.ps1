@@ -8,6 +8,7 @@ param(
 $ErrorActionPreference = "Stop"
 $repo = "https://github.com/Hexadecimall/LLVM-CLI"
 $headers = @{ "User-Agent" = "LLVM-CLI-installer" }
+$previewVersion = "native-preview-23.1.6-2"
 
 if ($Version -eq "latest" -and $env:LLVM_CLI_VERSION) {
     $Version = $env:LLVM_CLI_VERSION
@@ -87,9 +88,9 @@ try {
             $fields.Count -ge 2 -and $fields[0] -ceq "binary" -and $fields[1] -ceq $platform
         })
         $preview = $binaryEntries.Count -eq 0 -and $requestedVersion -eq "latest" -and
-            $platform -ceq "windows-x86_64" -and $Version -ne "native-preview-23.1.6"
+            $platform -ceq "windows-x86_64" -and $Version -ne $previewVersion
         if ($preview) {
-            $Version = "native-preview-23.1.6"
+            $Version = $previewVersion
             $base = "$repo/releases/download/$Version"
             Write-Host "Using the LLVM-CLI Windows core preview ($Version)."
         }

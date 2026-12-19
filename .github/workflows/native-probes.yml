@@ -199,20 +199,26 @@ jobs:
 
           windows = os.environ['PROBE_PLATFORM'] == 'windows'
           filename = 'install.ps1' if windows else 'install.sh'
-          script = Path(filename).absolute()
           repository = os.environ['GITHUB_REPOSITORY']
           commit = os.environ['GITHUB_SHA']
           url = f'https://raw.githubusercontent.com/{repository}/{commit}/install/{filename}'
-          with urlopen(url, timeout=30) as response:
-              script.write_bytes(response.read())
           location = Path('installer-smoke').absolute()
           environment = {**os.environ, 'LLVM_CLI_INSTALL_DIR': str(location)}
-          command = ['powershell', '-NoProfile', '-NonInteractive', '-File', str(script)] if windows else ['sh', str(script)]
-          installed = subprocess.check_output(command, env=environment, text=True, timeout=180)
+          if windows:
+              command = ['powershell', '-NoProfile', '-NonInteractive', '-Command',
+                         f"Invoke-RestMethod '{url}' | Invoke-Expression"]
+              script = None
+          else:
+              command = ['sh']
+              with urlopen(url, timeout=30) as response:
+                  script = response.read().decode('utf-8')
+          installed = subprocess.check_output(command, input=script, env=environment, text=True, timeout=180)
           print(installed, flush=True)
           assert 'core preview' in installed
           binary = location / ('llvm.exe' if windows else 'llvm')
           assert subprocess.check_output([str(binary), '--version'], text=True, timeout=30).startswith('LLVM-CLI ')
-          assert '-compile-target' in subprocess.check_output([str(binary), 'asm', '--help'], text=True, timeout=30)
-          repeated = subprocess.check_output(command, env=environment, text=True, timeout=60)
+          help_text = subprocess.check_output([str(binary), 'help', 'asm'], text=True, timeout=30)
+          assert '--input-target <arch-os[-abi]>' in help_text
+          assert '-compile-target <arch-os[-abi]>' in help_text
+          repeated = subprocess.check_output(command, input=script, env=environment, text=True, timeout=60)
           assert 'already installed' in repeated

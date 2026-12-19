@@ -55,7 +55,7 @@ macOS and Linux install one lowercase `llvm` executable with an uppercase
 `LLVM` alias on case-sensitive filesystems. Windows installs `llvm.exe`. On
 x86-64 Linux and Windows, the default installers use the core preview if the
 latest stable release lacks that host. The preview includes the embedded
-C/C++ toolchain and assembly tools. [Native installer preview](https://github.com/Hexadecimall/LLVM-CLI/releases/tag/native-preview-23.1.6)
+C/C++ toolchain, assembly tools, and bzip2 commands. [Native installer preview](https://github.com/Hexadecimall/LLVM-CLI/releases/tag/native-preview-23.1.6-2)
 
 Starting with 1.8.0, `llvm update --check` checks GitHub for a newer native
 release; `llvm update` downloads, verifies, and atomically replaces the

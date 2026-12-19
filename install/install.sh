@@ -170,7 +170,7 @@ load_manifest() {
 load_manifest
 if [ -z "$entry" ] && [ "$requested_version" = latest ] &&
    [ "$platform" = linux-x86_64 ]; then
-    version=native-preview-23.1.6
+    version=native-preview-23.1.6-2
     load_manifest
     printf 'Using the LLVM-CLI Linux core preview (%s).\n' "$version"
 fi
