@@ -1655,8 +1655,10 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
     std::cerr << "LLVM: asm: this output mode requires LLVM MC\n";
     return 1;
   }
-  const bool useMC = !mc.empty() && !portable && assemblyOnly && (!preprocessed || requiresMC);
-  if (useMC && (optimized || requestedLTO)) {
+  const bool driverOptions = preprocessed || hasArgumentPrefix(argc, argv, first, "-march=") ||
+      hasArgumentPrefix(argc, argv, first, "-masm=") || explicitLTO;
+  const bool useMC = !mc.empty() && !portable && assemblyOnly && (!driverOptions || requiresMC);
+  if (!portable && (optimized || requestedLTO) && assemblyOnly) {
     std::cerr << "LLVM: asm: optimization and LTO for assembler outputs require -input-target\n";
     return 2;
   }

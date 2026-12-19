@@ -62,6 +62,13 @@ class IncrementalBuildTests(unittest.TestCase):
                 self.assertEqual(compiled.returncode, 0, compiled.stderr.decode())
                 self.assertTrue(compiled.stdout.startswith(magic))
 
+        assembled = subprocess.run(
+            [BINARY, "asm", "-compile-target", "x86_64-linux-musl", "-c", "-march=skylake",
+             "-masm=intel", "-fno-lto", "-o", "-", "-"],
+            input=b".text\nmov eax, 1\nret\n", capture_output=True, timeout=30)
+        self.assertEqual(assembled.returncode, 0, assembled.stderr.decode())
+        self.assertTrue(assembled.stdout.startswith(b"\x7fELF"))
+
         expected = subprocess.check_output([BINARY, "ld.lld", "--version"],
                                            text=True, timeout=30)
         for flags in (["-flavor", "gnu"], ["-flavor=gnu"]):
