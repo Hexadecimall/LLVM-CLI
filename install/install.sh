@@ -106,6 +106,7 @@ if [ -z "$install_dir" ]; then
 fi
 case "$install_dir" in /*) ;; *) fail "install directory must be an absolute path" ;; esac
 
+requested_version=$version
 case "$version" in
     latest)
         latest_url=$(curl -fsSL --proto '=https' --proto-redir '=https' \
@@ -118,7 +119,6 @@ case "$version" in
         ;;
 esac
 case "$version" in ''|*[!A-Za-z0-9._-]*) fail "invalid release tag" ;; esac
-base="$repo/releases/download/$version"
 
 mkdir -p "$install_dir" || fail "cannot create $install_dir"
 [ -w "$install_dir" ] || fail "cannot write to $install_dir; use --install-dir"
@@ -154,16 +154,26 @@ else
 fi
 rm -- "$work/case-test"
 manifest="$work/llvm-cli-manifest-v1.txt"
-curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
-    --connect-timeout 15 -o "$manifest" "$base/llvm-cli-manifest-v1.txt" ||
-    fail "release $version has no installer manifest"
-case "$(sed -n '1p' "$manifest")" in
-    llvm-cli-release-v1) compression=none ;;
-    llvm-cli-release-v2) compression=gzip ;;
-    *) fail "unsupported release manifest" ;;
-esac
+load_manifest() {
+    base="$repo/releases/download/$version"
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
+        --connect-timeout 15 -o "$manifest" "$base/llvm-cli-manifest-v1.txt" ||
+        fail "release $version has no installer manifest"
+    case "$(sed -n '1p' "$manifest")" in
+        llvm-cli-release-v1) compression=none ;;
+        llvm-cli-release-v2) compression=gzip ;;
+        *) fail "unsupported release manifest" ;;
+    esac
+    entry=$(awk -v p="$platform" '$1 == "binary" && $2 == p { print }' "$manifest")
+}
 
-entry=$(awk -v p="$platform" '$1 == "binary" && $2 == p { print }' "$manifest")
+load_manifest
+if [ -z "$entry" ] && [ "$requested_version" = latest ] &&
+   [ "$platform" = linux-x86_64 ]; then
+    version=native-preview-23.1.6
+    load_manifest
+    printf 'Using the LLVM-CLI Linux core preview (%s).\n' "$version"
+fi
 set -- $entry
 if [ "$compression" = gzip ]; then
     [ "$#" -eq 6 ] || fail "release $version has no native $platform binary"

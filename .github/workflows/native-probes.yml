@@ -11,6 +11,10 @@ on:
         description: SHA-256 of the validation manifest
         required: true
         type: string
+      verify_installers:
+        description: Exercise the public installers on the native runners
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -159,3 +163,33 @@ jobs:
                          if name.endswith('objects') else ['constructor', 'host runtime passed', 'destructor'])
               if result.returncode or any(marker not in result.stdout for marker in markers):
                   raise RuntimeError('native execution failed: ' + name)
+      - name: Install and run the public preview
+        if: ${{ inputs.verify_installers }}
+        shell: python
+        env:
+          PROBE_PLATFORM: ${{ matrix.platform }}
+        run: |
+          import os
+          from pathlib import Path
+          import subprocess
+          from urllib.request import urlopen
+
+          windows = os.environ['PROBE_PLATFORM'] == 'windows'
+          filename = 'install.ps1' if windows else 'install.sh'
+          script = Path(filename).absolute()
+          repository = os.environ['GITHUB_REPOSITORY']
+          commit = os.environ['GITHUB_SHA']
+          url = f'https://raw.githubusercontent.com/{repository}/{commit}/install/{filename}'
+          with urlopen(url, timeout=30) as response:
+              script.write_bytes(response.read())
+          location = Path('installer-smoke').absolute()
+          environment = {**os.environ, 'LLVM_CLI_INSTALL_DIR': str(location)}
+          command = ['powershell', '-NoProfile', '-NonInteractive', '-File', str(script)] if windows else ['sh', str(script)]
+          installed = subprocess.check_output(command, env=environment, text=True, timeout=180)
+          print(installed, flush=True)
+          assert 'core preview' in installed
+          binary = location / ('llvm.exe' if windows else 'llvm')
+          assert subprocess.check_output([str(binary), '--version'], text=True, timeout=30).startswith('LLVM-CLI ')
+          assert '-compile-target' in subprocess.check_output([str(binary), 'asm', '--help'], text=True, timeout=30)
+          repeated = subprocess.check_output(command, env=environment, text=True, timeout=60)
+          assert 'already installed' in repeated

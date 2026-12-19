@@ -26,6 +26,7 @@ switch ($env:PROCESSOR_ARCHITECTURE) {
     default { throw "No native LLVM-CLI release for Windows/$env:PROCESSOR_ARCHITECTURE" }
 }
 
+$requestedVersion = $Version
 if ($Version -eq "latest") {
     $release = Invoke-RestMethod -Uri "https://api.github.com/repos/Hexadecimall/LLVM-CLI/releases/latest" -Headers $headers
     $Version = $release.tag_name
@@ -46,6 +47,7 @@ function Assert-Hash([string]$Hash) {
 }
 
 function Download-Asset([string]$Name, [string]$Path) {
+    $ProgressPreference = "SilentlyContinue"
     Invoke-WebRequest -Uri "$base/$Name" -OutFile $Path -UseBasicParsing -Headers $headers | Out-Null
 }
 
@@ -73,17 +75,25 @@ $work = Join-Path $InstallDir (".llvm-cli-install-" + [guid]::NewGuid().ToString
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     $manifestPath = Join-Path $work "llvm-cli-manifest-v1.txt"
-    Download-Asset "llvm-cli-manifest-v1.txt" $manifestPath
-    $lines = [IO.File]::ReadAllLines($manifestPath)
-    if ($lines.Count -eq 0 -or $lines[0] -cnotin @("llvm-cli-release-v1", "llvm-cli-release-v2")) {
-        throw "Unsupported release manifest"
-    }
-    $compression = if ($lines[0] -ceq "llvm-cli-release-v2") { "gzip" } else { "none" }
-
-    $binaryEntries = @($lines | Where-Object {
-        $fields = Get-Fields $_
-        $fields.Count -ge 2 -and $fields[0] -ceq "binary" -and $fields[1] -ceq $platform
-    })
+    do {
+        Download-Asset "llvm-cli-manifest-v1.txt" $manifestPath
+        $lines = [IO.File]::ReadAllLines($manifestPath)
+        if ($lines.Count -eq 0 -or $lines[0] -cnotin @("llvm-cli-release-v1", "llvm-cli-release-v2")) {
+            throw "Unsupported release manifest"
+        }
+        $compression = if ($lines[0] -ceq "llvm-cli-release-v2") { "gzip" } else { "none" }
+        $binaryEntries = @($lines | Where-Object {
+            $fields = Get-Fields $_
+            $fields.Count -ge 2 -and $fields[0] -ceq "binary" -and $fields[1] -ceq $platform
+        })
+        $preview = $binaryEntries.Count -eq 0 -and $requestedVersion -eq "latest" -and
+            $platform -ceq "windows-x86_64" -and $Version -ne "native-preview-23.1.6"
+        if ($preview) {
+            $Version = "native-preview-23.1.6"
+            $base = "$repo/releases/download/$Version"
+            Write-Host "Using the LLVM-CLI Windows core preview ($Version)."
+        }
+    } while ($preview)
     if ($binaryEntries.Count -ne 1) {
         throw "Release $Version has no native $platform binary"
     }

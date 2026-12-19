@@ -53,6 +53,13 @@ class ReleaseInstallerTests(unittest.TestCase):
             "    *) shift ;;\n"
             "  esac\n"
             "done\n"
+            "case \"$url\" in\n"
+            "  */releases/latest) printf '%s' \"${url%/latest}/tag/v1.7.0\"; exit 0 ;;\n"
+            "  */download/v1.7.0/llvm-cli-manifest-v1.txt)\n"
+            "    if [ -n \"${LLVM_CLI_TEST_STABLE_MANIFEST:-}\" ]; then\n"
+            "      cp \"$LLVM_CLI_TEST_STABLE_MANIFEST\" \"$output\"; exit $?\n"
+            "    fi ;;\n"
+            "esac\n"
             "cp \"$LLVM_CLI_TEST_ASSETS/${url##*/}\" \"$output\"\n",
         )
 
@@ -61,10 +68,12 @@ class ReleaseInstallerTests(unittest.TestCase):
         path.write_text(content, encoding="ascii")
         path.chmod(0o755)
 
-    def _install(self, directory, version="v-test", force=False):
+    def _install(self, directory, version="v-test", force=False, stable_manifest=None):
         environment = os.environ.copy()
         environment["PATH"] = str(self.fake_bin) + os.pathsep + environment["PATH"]
         environment["LLVM_CLI_TEST_ASSETS"] = str(self.assets)
+        if stable_manifest:
+            environment["LLVM_CLI_TEST_STABLE_MANIFEST"] = str(stable_manifest)
         return subprocess.run(
             ["sh", str(PROJECT / "install/install.sh"), "--version", version,
              "--install-dir", str(directory), *(["--force"] if force else [])],
@@ -77,6 +86,19 @@ class ReleaseInstallerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((directory / "llvm").read_bytes(), self.binary.read_bytes())
         self.assertEqual((directory / "LLVM").read_bytes(), self.binary.read_bytes())
+
+    def test_latest_uses_linux_preview_if_stable_lacks_host(self):
+        stable = self.root / "stable.txt"
+        stable.write_text("llvm-cli-release-v1\n", encoding="ascii")
+        directory = self.root / "preview"
+        result = self._install(directory, version="latest", stable_manifest=stable)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Using the LLVM-CLI Linux core preview", result.stdout)
+        self.assertEqual((directory / "llvm").read_bytes(), self.binary.read_bytes())
+
+        explicit = self._install(self.root / "explicit", version="v1.7.0", stable_manifest=stable)
+        self.assertNotEqual(explicit.returncode, 0)
+        self.assertIn("no native linux-x86_64 binary", explicit.stderr)
 
     def test_part_callback_reuses_space_after_each_completed_part(self):
         uploaded = []
