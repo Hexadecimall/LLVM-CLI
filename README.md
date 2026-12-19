@@ -84,15 +84,15 @@ Use `--gzip` for compressed 256 MiB transfer parts, or raw 1 GiB parts otherwise
 
 ## Cross compilation
 
-The command form is `llvm <compiler> -compile-target <target> [arguments]`.
-`-compile-target` accepts Zig-style `arch-os-abi` names; `native` selects the
+The command form is `llvm <compiler> -target <target> [arguments]`.
+`-target` accepts Zig-style `arch-os-abi` names; `native` selects the
 host target. Run `llvm extras [tool]` to see LLVM-CLI commands and added flags.
 Quoted Ghidra processor IDs from `llvm compile-targets ghidra` are also
 accepted for verified freestanding object/assembly targets:
 
 ```sh
-llvm cc -compile-target 'MIPS:BE:32:default' source.c -c -o source.o
-llvm cc -compile-target 'RISCV:LE:64:RV64GC' source.c -S -o source.s
+llvm cc -target 'MIPS:BE:32:default' source.c -c -o source.o
+llvm cc -target 'RISCV:LE:64:RV64GC' source.c -S -o source.s
 ```
 
 These Ghidra IDs do not include an OS, ABI, C runtime, or linker environment.
@@ -100,21 +100,21 @@ LLVM-CLI reports listed profiles without a verified LLVM code-generation
 mapping as unsupported; they are not silently reduced to a generic CPU.
 
 ```sh
-llvm cc -compile-target x86_64-linux-musl source.c -c -o source.o
-llvm c++ -compile-target aarch64-linux-gnu source.cpp -c -o source.o
-llvm fortran -O2 -compile-target riscv64-linux-musl source.f90 -c -o source.o
-llvm llc -compile-target wasm32-wasi module.ll -filetype=obj -o module.o
-llvm cc -compile-target x86_64-macos source.c -o app
-llvm cc -compile-target x86_64-linux-musl source.c -o app
-llvm cc -compile-target x86_64-linux-musl -dynamic source.c -o dynamic-app
-llvm c++ -compile-target x86_64-linux-musl source.cpp -o app
-llvm cc -compile-target aarch64-linux-musl source.c -o app
-llvm cc -compile-target aarch64-linux-musl -dynamic source.c -o dynamic-app
-llvm cc -compile-target x86_64-linux-gnu -fPIC -shared source.c -o library.so
-llvm cc -compile-target wasm32-wasi source.c -o app.wasm
-llvm cc -compile-target wasm32-wasi -fPIC -shared source.c -o module.wasm
-llvm cc -compile-target x86_64-windows-gnu source.c -o app.exe
-llvm cc -compile-target x86_64-windows-gnu -shared source.c -o library.dll
+llvm cc -target x86_64-linux-musl source.c -c -o source.o
+llvm c++ -target aarch64-linux-gnu source.cpp -c -o source.o
+llvm fortran -O2 -target riscv64-linux-musl source.f90 -c -o source.o
+llvm llc -target wasm32-wasi module.ll -filetype=obj -o module.o
+llvm cc -target x86_64-macos source.c -o app
+llvm cc -target x86_64-linux-musl source.c -o app
+llvm cc -target x86_64-linux-musl -dynamic source.c -o dynamic-app
+llvm c++ -target x86_64-linux-musl source.cpp -o app
+llvm cc -target aarch64-linux-musl source.c -o app
+llvm cc -target aarch64-linux-musl -dynamic source.c -o dynamic-app
+llvm cc -target x86_64-linux-gnu -fPIC -shared source.c -o library.so
+llvm cc -target wasm32-wasi source.c -o app.wasm
+llvm cc -target wasm32-wasi -fPIC -shared source.c -o module.wasm
+llvm cc -target x86_64-windows-gnu source.c -o app.exe
+llvm cc -target x86_64-windows-gnu -shared source.c -o library.dll
 llvm ld --version
 llvm lld --version
 llvm lld -flavor gnu --version
@@ -141,20 +141,20 @@ The assembly command runs on macOS and on the x86-64 Linux and Windows core
 prebuilds. [Host validation pre-release](https://github.com/Hexadecimall/LLVM-CLI/releases/tag/host-probes-23.1.6)
 
 ```sh
-llvm asm -compile-target arm64-macos main.s -o main
-llvm asm -compile-target x86_64-linux-musl -nostdlib -e _start exit.s -o exit-linux
-llvm asm -input-target x86_64-linux-gnu -compile-target arm64-macos -Omax exit.s -o exit-mac
-llvm asm -input-target aarch64-linux-musl -compile-target x86_64-windows-gnu arm.s -o exit.exe
-llvm asm -input-target x86_64-windows-msvc -masm=masm -compile-target arm64-macos win.asm -o win-mac
-llvm asm -input-target aarch64-windows-msvc -masm=armasm -compile-target aarch64-linux-musl win-arm.asm -o win-arm-linux
-llvm asm -input-target x86_64-macos -compile-target wasm32-wasi main.s -o main.wasm
-llvm mc -compile-target x86_64-linux-musl -filetype=obj exit.s -o exit.o
+llvm asm -target arm64-macos main.s -o main
+llvm asm -target x86_64-linux-musl -nostdlib -e _start exit.s -o exit-linux
+llvm asm -input-target x86_64-linux-gnu -target arm64-macos -Omax exit.s -o exit-mac
+llvm asm -input-target aarch64-linux-musl -target x86_64-windows-gnu arm.s -o exit.exe
+llvm asm -input-target x86_64-windows-msvc -masm=masm -target arm64-macos win.asm -o win-mac
+llvm asm -input-target aarch64-windows-msvc -masm=armasm -target aarch64-linux-musl win-arm.asm -o win-arm-linux
+llvm asm -input-target x86_64-macos -target wasm32-wasi main.s -o main.wasm
+llvm mc -target x86_64-linux-musl -filetype=obj exit.s -o exit.o
 llvm lld -target x86_64-linux-musl -e _start exit.o -o exit-linux
 ```
 
 `-input-target <arch-os[-abi]>` describes the source CPU and ABI. For example,
 use `x86_64-linux-gnu` for x86-64 GNU/Linux assembly and
-`aarch64-windows-msvc` for Windows ARM64 assembly. `-compile-target <arch-os[-abi]>`
+`aarch64-windows-msvc` for Windows ARM64 assembly. `-target <arch-os[-abi]>`
 selects the output, such as `arm64-macos`. Translation accepts x86-64
 and ARM64 Linux, macOS, and Windows assembly. Use Intel or AT&T syntax on
 x86-64, MASM for Windows x86-64, and unified syntax or `-masm=armasm` on
@@ -181,7 +181,7 @@ to map translated instructions to source lines. `-S` emits assembly,
 `-Xlinker` and `-Wl,` pass options to the embedded linker.
 
 `llvm mc` provides encoding, lexing, and disassembly controls and accepts the
-same `-compile-target` syntax. `llvm as` assembles LLVM IR into bitcode, and
+same `-target` syntax. `llvm as` assembles LLVM IR into bitcode, and
 `llvm llc` lowers LLVM IR to assembly or a native object. Clang also covers
 Objective-C and Objective-C++. Run `llvm compile-targets` for the installed
 support summary.
@@ -229,10 +229,10 @@ Clang's default C++ language mode is C++17 (`__cplusplus=201703L`); select
 C++26 with `-std=c++26` (`__cplusplus=202400L` in Clang 23).
 
 Windows C++ standard-library headers and libraries are not yet embedded, so
-`llvm c++ -compile-target x86_64-windows-gnu` is not a complete hosted C++
+`llvm c++ -target x86_64-windows-gnu` is not a complete hosted C++
 toolchain. C and freestanding C++ remain available.
 
-`-compile-target` selects the target for Clang, Flang, `llc`, `asm`, or `mc`. Flang 23 has
+`-target` selects the target for Clang, Flang, `llc`, `asm`, or `mc`. Flang 23 has
 target-specific lowering for fewer architectures than Clang, so some valid
 Clang targets cannot compile Fortran. The embedded Fortran link runtime and
 intrinsic modules currently cover the native Apple Silicon/macOS target;
@@ -243,8 +243,8 @@ aliases of `x86_64-linux-musl`. `linux-arm64` selects the embedded
 `aarch64-linux-musl` target. Run `llvm compile-targets TARGET` to see a
 normalization. A GNU/Linux target such as `x86_64-unknown-linux-gnu` is not
 silently changed into musl: executable linking needs a matching glibc
-`--sysroot`. `-target` remains Clang's raw triple flag; use either it or
-`-compile-target`, not both.
+`--sysroot`. The existing `-compile-target` and `--target` spellings
+remain aliases for `-target`.
 
 ## Incremental builds
 
@@ -258,7 +258,7 @@ llvm build -o app src/main.cpp src/helper.cpp
 llvm build -target x86_64-linux-musl -o app-linux src/main.c
 llvm build -release -o app src/main.cpp -cflag=-Iinclude -ldflag=-lm
 llvm clang -incremental src/main.c -o app
-llvm c++ -incremental -compile-target x86_64-linux-musl src/main.cpp -o app-linux
+llvm c++ -incremental -target x86_64-linux-musl src/main.cpp -o app-linux
 ```
 
 `-incremental` also works on direct `llvm clang`, `llvm clang++`, `llvm cc`,

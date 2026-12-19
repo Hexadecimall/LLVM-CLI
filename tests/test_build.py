@@ -24,21 +24,26 @@ class IncrementalBuildTests(unittest.TestCase):
                 continue
             with self.subTest(tool=tool):
                 help_text = subprocess.check_output([BINARY, tool, "--help"], text=True, timeout=30)
-                self.assertIn("-compile-target <arch-os[-abi]>", help_text)
+                self.assertIn("-target <arch-os[-abi]>", help_text)
                 self.assertIn("x86_64-linux-musl", help_text)
                 if tool == "asm":
                     self.assertIn("-input-target <arch-os[-abi]>", help_text)
                     self.assertIn("aarch64-windows-msvc", help_text)
         help_text = subprocess.check_output([BINARY, "nm", "--help"], text=True, timeout=30)
-        self.assertNotIn("-compile-target", help_text)
+        self.assertNotIn("-target", help_text)
         overview = subprocess.check_output([BINARY, "--help"], text=True, timeout=30)
         self.assertIn("-input-target <arch-os[-abi]>", overview)
         self.assertIn("-Omax", overview)
         self.assertNotIn("--optimize", overview)
         self.assertNotIn("--input-target", overview)
         clang = subprocess.check_output([BINARY, "help", "cc"], text=True, timeout=30)
-        self.assertIn("-compile-target <arch-os[-abi]>", clang)
+        self.assertIn("-target <arch-os[-abi]>", clang)
         self.assertIn("-incremental", clang)
+        repeated = subprocess.run([BINARY, "cc", "-target", "arm64-macos",
+                                   "-compile-target=x86_64-linux-musl"],
+                                  capture_output=True, text=True, timeout=30)
+        self.assertEqual(repeated.returncode, 2)
+        self.assertIn("-target may be specified only once", repeated.stderr)
         asm = subprocess.check_output([BINARY, "help", "asm"], text=True, timeout=30)
         for flag in ("-fasm-entry=LABEL", "-masm=DIALECT", "-defsym=NAME=VALUE",
                      "-e SYMBOL", "-Xlinker ARG", "-emit-llvm", "-fno-lto"):
@@ -57,13 +62,13 @@ class IncrementalBuildTests(unittest.TestCase):
         for target, source, magic in cases:
             with self.subTest(target=target):
                 compiled = subprocess.run(
-                    [BINARY, "asm", "-compile-target", target, "-o", "-", "--", "-"],
+                    [BINARY, "asm", "-target", target, "-o", "-", "--", "-"],
                     input=source, capture_output=True, timeout=30)
                 self.assertEqual(compiled.returncode, 0, compiled.stderr.decode())
                 self.assertTrue(compiled.stdout.startswith(magic))
 
         assembled = subprocess.run(
-            [BINARY, "asm", "-compile-target", "x86_64-linux-musl", "-c", "-march=skylake",
+            [BINARY, "asm", "-target", "x86_64-linux-musl", "-c", "-march=skylake",
              "-masm=intel", "-fno-lto", "-o", "-", "-"],
             input=b".text\nmov eax, 1\nret\n", capture_output=True, timeout=30)
         self.assertEqual(assembled.returncode, 0, assembled.stderr.decode())
@@ -86,11 +91,11 @@ class IncrementalBuildTests(unittest.TestCase):
                               "mov eax, 60\nxor edi, edi\nsyscall\n")
             target = "x86_64-linux-musl"
             direct = root / "direct"
-            subprocess.run([BINARY, "asm", "-compile-target", target, "-nostdlib", "-static",
+            subprocess.run([BINARY, "asm", "-target", target, "-nostdlib", "-static",
                             "-e", "_start", source, "-o", direct], check=True, timeout=30)
             self.assertFalse(list(root.glob("*.o")))
             obj = root / "exit.o"
-            subprocess.run([BINARY, "mc", "-compile-target", target, "--filetype=obj",
+            subprocess.run([BINARY, "mc", "-target", target, "--filetype=obj",
                             source, "-o", obj], check=True, timeout=30)
             linked = root / "linked"
             subprocess.run([BINARY, "lld", "-target", target, "-e", "_start",
@@ -101,7 +106,7 @@ class IncrementalBuildTests(unittest.TestCase):
                 self.assertEqual(header[:4], b"\x7fELF")
                 self.assertEqual(struct.unpack_from("<HH", header, 16), (2, 62))
             streamed = root / "streamed"
-            assembled = subprocess.run([BINARY, "asm", "-compile-target", target, "-o", streamed, "-"],
+            assembled = subprocess.run([BINARY, "asm", "-target", target, "-o", streamed, "-"],
                                       input=".globl main\nmain:\nxor %eax, %eax\nret\n",
                                       capture_output=True, text=True, timeout=30)
             self.assertEqual(assembled.returncode, 0, assembled.stderr[:4000])
@@ -110,7 +115,7 @@ class IncrementalBuildTests(unittest.TestCase):
             arm_source = root / "windows-arm.s"
             arm_source.write_text(".text\n.globl start\nstart:\n  mov w0, #7\n  ret\n")
             arm_executable = root / "windows-arm.exe"
-            subprocess.run([BINARY, "asm", "-compile-target", "arm64-windows-msvc", "-nostdlib",
+            subprocess.run([BINARY, "asm", "-target", "arm64-windows-msvc", "-nostdlib",
                             "-e", "start", "-Xlinker", "/subsystem:console",
                             arm_source, "-o", arm_executable], check=True, timeout=30)
             pe = arm_executable.read_bytes()
@@ -280,7 +285,7 @@ written SPACE 4
                         ("wasm32-wasi", "program.wasm", b"\0asm"),
                     ):
                         output = root / name
-                        built = subprocess.run([*command, "-compile-target", target, "-o", output],
+                        built = subprocess.run([*command, "-target", target, "-o", output],
                                                capture_output=True, text=True, timeout=40)
                         self.assertEqual(built.returncode, 0, built.stderr[:4000])
                         with output.open("rb") as image:
@@ -290,7 +295,7 @@ written SPACE 4
                                          b"portable asm\n")
             result = root / "translated.ll"
             translate = [BINARY, "asm", "-input-target", "arm64-macos", "-fasm-entry=_start",
-                         "-mcpu=apple-m1", "-g", "-compile-target", "arm64-macos",
+                         "-mcpu=apple-m1", "-g", "-target", "arm64-macos",
                          root / "arm64-macos.s"]
             emit_ir = [*translate, "-S", "-emit-llvm", "-o", result]
             subprocess.run([*emit_ir, "-O0"], check=True, timeout=40)
@@ -303,7 +308,7 @@ written SPACE 4
             subprocess.run([*translate, "-c", "-emit-llvm", "-o", bitcode], check=True, timeout=40)
             self.assertIn(bitcode.read_bytes()[:4], (b"BC\xc0\xde", b"\xde\xc0\x17\x0b"))
 
-            plan = [BINARY, "asm", "-input-target", "arm64-macos", "-compile-target", "arm64-macos",
+            plan = [BINARY, "asm", "-input-target", "arm64-macos", "-target", "arm64-macos",
                     "-Omax", root / "arm64-macos.s", "-###"]
             for options, full_lto in (([], True), (["-fno-lto"], False), (["-flto=thin"], False),
                                       (["-c"], False),
@@ -385,7 +390,7 @@ following: .ascii "B"
                 with self.subTest(target=target):
                     output = root / (target + (".exe" if magic == b"MZ" else ""))
                     built = subprocess.run([BINARY, "asm", "--input-target=x86_64-linux-gnu",
-                                            "-compile-target", target, "-Omax", source, "-o", output],
+                                            "-target", target, "-Omax", source, "-o", output],
                                            capture_output=True, text=True, timeout=40)
                     self.assertEqual(built.returncode, 0, built.stderr[:4000])
                     with output.open("rb") as image:
@@ -393,7 +398,7 @@ following: .ascii "B"
             self.assertEqual(subprocess.check_output([root / "arm64-macos"], timeout=10), b"embedded asm\n")
             reverse = root / "reverse-macos"
             subprocess.run([BINARY, "asm", "-input-target=x86_64-apple-macosx13.0",
-                            "-compile-target", "arm64-macos", "-o", reverse, "-"],
+                            "-target", "arm64-macos", "-o", reverse, "-"],
                            input=".section __TEXT,__text\n.globl _start\n_start:\n"
                                  "movq $0x2000001, %rax\nmovl $23, %edi\nsyscall\n",
                            text=True, check=True, timeout=30)
@@ -422,6 +427,14 @@ following: .ascii "B"
                                    text=True, capture_output=True, timeout=180)
             self.assertEqual(built.returncode, 0, built.stderr)
             self.assertEqual(subprocess.check_output([str(root / "app")], text=True), "embedded\n")
+            for target_args in (["-compile-target", "aarch64-macos-gnu"],
+                                ["-target", "arm64-macos"],
+                                ["--target=arm64-macos15.0-gnu"]):
+                with self.subTest(target_args=target_args):
+                    built = subprocess.run([BINARY, "cc", *target_args, "-Werror=incompatible-sysroot",
+                                            str(source), "-o", str(root / "app")], env=environment,
+                                           capture_output=True, text=True, timeout=40)
+                    self.assertEqual(built.returncode, 0, built.stderr)
 
     def test_compiler_end_of_options(self):
         validation = PROJECT / "validation"
@@ -469,7 +482,7 @@ following: .ascii "B"
             source.write_text("int main(void) { return 0; }\n")
             output = Path(scratch) / "app.exe"
             result = subprocess.run(
-                [BINARY, "clang", "-compile-target", "x86_64-windows-gnu", "-static",
+                [BINARY, "clang", "-target", "x86_64-windows-gnu", "-static",
                  str(source), "-o", str(output)],
                 text=True, capture_output=True, timeout=30)
             self.assertNotEqual(result.returncode, 0)
@@ -511,7 +524,7 @@ following: .ascii "B"
             environment = os.environ.copy()
             environment.pop("SDKROOT", None)
             environment.update(PATH="/nonexistent", DEVELOPER_DIR="/nonexistent")
-            built = subprocess.run([BINARY, "c++", "-compile-target", "x86_64-macos",
+            built = subprocess.run([BINARY, "c++", "-target", "x86_64-macos",
                                     "-Werror", str(source), "-o", str(output)],
                                    env=environment, text=True, capture_output=True, timeout=180)
             self.assertEqual(built.returncode, 0, built.stderr)
@@ -612,7 +625,7 @@ following: .ascii "B"
         with tempfile.TemporaryDirectory(dir=validation) as scratch:
             output = Path(scratch) / "linux-app"
             result = subprocess.run(
-                [BINARY, "cc", "-compile-target", "x86_64-unknown-linux-musl",
+                [BINARY, "cc", "-target", "x86_64-unknown-linux-musl",
                  str(PROJECT / "tests/smoke.c"), "-o", str(output)],
                 text=True, capture_output=True, timeout=180,
             )

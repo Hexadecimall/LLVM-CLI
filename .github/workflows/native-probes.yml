@@ -142,14 +142,14 @@ jobs:
                   source.write_text('#include <stdio.h>\nint main(void) { puts("embedded hello"); }\n')
                   output = Path('hello.exe' if platform == 'windows' else 'hello').absolute()
                   target = 'x86_64-windows-gnu' if platform == 'windows' else 'x86_64-linux-gnu'
-                  invoke(['cc', '-###', '-compile-target', target, str(source), '-o', str(output)])
-                  invoke(['cc', '-v', '-compile-target', target, str(source), '-o', str(output)])
+                  invoke(['cc', '-###', '-target', target, str(source), '-o', str(output)])
+                  invoke(['cc', '-v', '-target', target, str(source), '-o', str(output)])
                   result = subprocess.run([str(output)], env=environment, text=True,
                                           capture_output=True, timeout=30, check=True)
                   assert result.stdout.strip() == 'embedded hello'
                   cpp = Path('hello.cpp')
                   cpp.write_text('#include <iostream>\nint main() { std::cout << "embedded C++"; }\n')
-                  invoke(['c++', '-compile-target', target, str(cpp), '-o', str(output)])
+                  invoke(['c++', '-target', target, str(cpp), '-o', str(output)])
                   result = subprocess.run([str(output)], env=environment, text=True,
                                           capture_output=True, timeout=30, check=True)
                   assert result.stdout == 'embedded C++'
@@ -157,17 +157,18 @@ jobs:
                   export = '__declspec(dllexport) ' if platform == 'windows' else ''
                   library_source.write_text(export + 'int answer(void) { return 42; }\n')
                   library = Path('probe.dll' if platform == 'windows' else 'probe.so').absolute()
-                  invoke(['cc', '-compile-target', target, '-shared', '-fPIC',
+                  invoke(['cc', '-target', target, '-shared', '-fPIC',
                           str(library_source), '-o', str(library)])
                   assert ctypes.CDLL(str(library)).answer() == 42
                   other_target = 'x86_64-linux-gnu' if platform == 'windows' else 'x86_64-windows-gnu'
                   other_output = Path('hello-cross' if platform == 'windows' else 'hello-cross.exe')
-                  invoke(['cc', '-compile-target', other_target, str(source), '-o', str(other_output)])
+                  invoke(['cc', '-target', other_target, str(source), '-o', str(other_output)])
                   other_magic = b'\x7fELF' if platform == 'windows' else b'MZ'
                   assert other_output.read_bytes().startswith(other_magic)
-                  invoke(['cc', '-compile-target', 'aarch64-macos', str(source), '-o', 'hello-macos'])
+                  invoke(['cc', '-target', 'aarch64-macos-gnu', '-Werror=incompatible-sysroot',
+                          str(source), '-o', 'hello-macos'])
                   assert Path('hello-macos').read_bytes()[:4] == bytes.fromhex('cffaedfe')
-                  invoke(['cc', '-compile-target', 'wasm32-wasi', str(source), '-o', 'hello.wasm'])
+                  invoke(['cc', '-target', 'wasm32-wasi', str(source), '-o', 'hello.wasm'])
                   assert Path('hello.wasm').read_bytes()[:4] == b'\0asm'
                   if 'asm' in available:
                       assert '23.1.6' in invoke(['mc', '--version'])
@@ -175,21 +176,29 @@ jobs:
                       assembly.write_text('.text\n.globl _start\n_start:\n'
                                           '  mov x0, #42\n  mov x8, #93\n  svc #0\n')
                       invoke(['asm', '-input-target', 'aarch64-linux-musl', '-Omax',
-                              '-compile-target', target, str(assembly), '-o', str(output)])
+                              '-target', target, str(assembly), '-o', str(output)])
                       result = subprocess.run([str(output)], env=environment, timeout=30)
                       assert result.returncode == 42
                       assembly.write_text('  AREA |.text|, CODE, ARM64\n'
                                           '  IMPORT |ExitProcess|\n  ENTRY\n'
                                           '  MOV w0, #42\n  BL |ExitProcess|\n  END\n')
                       invoke(['asm', '-input-target', 'aarch64-windows-msvc', '-masm=armasm',
-                              '-compile-target', target, str(assembly), '-o', str(output)])
+                              '-target', target, str(assembly), '-o', str(output)])
                       assert subprocess.run([str(output)], env=environment, timeout=30).returncode == 42
                       assembly.write_text('EXTERN ExitProcess:PROC\n.code\n'
                                           'start PROC\n  sub rsp, 40\n  mov ecx, 42\n'
                                           '  call ExitProcess\nstart ENDP\nEND start\n')
                       invoke(['asm', '-input-target', 'x86_64-windows-msvc', '-masm=masm',
-                              '-compile-target', other_target, str(assembly), '-o', str(other_output)])
+                              '-target', other_target, str(assembly), '-o', str(other_output)])
                       assert other_output.read_bytes().startswith(other_magic)
+                      assembly.write_text('.intel_syntax noprefix\n.globl _start\n_start:\n'
+                                          '  mov eax, 1\n  mov edi, 1\n  lea rsi, [message]\n'
+                                          '  mov edx, 2\n  syscall\n'
+                                          '  mov eax, 60\n  xor edi, edi\n  syscall\n'
+                                          'message: .asciz "ok"\n')
+                      invoke(['asm', '-input-target', 'x86_64-linux-musl', '-target', 'aarch64-macos-gnu',
+                              '-Omax', '-Werror=incompatible-sysroot', str(assembly), '-o', 'asm-macos'])
+                      assert Path('asm-macos').read_bytes()[:4] == bytes.fromhex('cffaedfe')
                   continue
               result = subprocess.run([str(executable)], env=environment,
                                       capture_output=True, text=True, timeout=60)
@@ -233,6 +242,6 @@ jobs:
           assert subprocess.check_output([str(binary), '--version'], text=True, timeout=30).startswith('LLVM-CLI ')
           help_text = subprocess.check_output([str(binary), 'help', 'asm'], text=True, timeout=30)
           assert 'input-target <arch-os[-abi]>' in help_text
-          assert '-compile-target <arch-os[-abi]>' in help_text
+          assert any(flag + ' <arch-os[-abi]>' in help_text for flag in ('-target', '-compile-target'))
           repeated = subprocess.check_output(command, input=script, env=environment, text=True, timeout=60)
           assert 'already installed' in repeated

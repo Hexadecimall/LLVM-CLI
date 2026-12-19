@@ -393,7 +393,7 @@ bool isCompilerCommand(std::string_view name) {
 }
 
 constexpr std::string_view CompileTargetHelp =
-    "  -compile-target <arch-os[-abi]>  Select the output target.\n"
+    "  -target <arch-os[-abi]>  Select the output target.\n"
     "      For example: arm64-macos, x86_64-linux-musl, x86_64-windows-gnu, wasm32-wasi.\n"
     "      Full LLVM triples such as x86_64-unknown-linux-gnu also work.\n"
     "      Run llvm compile-targets for target and runtime coverage.\n";
@@ -586,7 +586,11 @@ bool parseCompileTarget(std::string_view value, CompileTarget &target) {
     return false;
   std::string normalized(value);
   const std::size_t first = normalized.find('-');
-  if (first == std::string_view::npos || first == 0)
+  if (first == std::string_view::npos) {
+    target = {normalized, normalized, "", normalized};
+    return true;
+  }
+  if (first == 0)
     return false;
   std::size_t second = normalized.find('-', first + 1);
   std::string arch = normalized.substr(0, first);
@@ -632,6 +636,9 @@ bool parseCompileTarget(std::string_view value, CompileTarget &target) {
   if (os.empty() || (second != std::string::npos && abi.empty() &&
                      !hadVendor))
     return false;
+  // Mach-O uses the Darwin ABI. Accept the GNU suffix as a macOS alias.
+  if (os == "macos" && abi == "gnu")
+    abi.clear();
   normalized = arch + "-" + os;
   if (!abi.empty() && abi != "none")
     normalized += "-" + abi;
@@ -1010,7 +1017,7 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
 #ifdef _WIN32
   if (recursiveFrontend && ActiveCompileTarget.empty()) {
     // A frontend invocation receives the lowered triple instead of the
-    // wrapper's -compile-target option.
+    // wrapper's -target option.
     for (int index = firstArgument + 1; index + 1 < argc; ++index) {
       if (std::string_view(argv[index]) != "-triple")
         continue;
@@ -1022,30 +1029,19 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
   }
 #endif
   const bool crossTarget = compileTarget && !compileTarget->Triple.empty();
-  std::string_view rawTarget;
   bool arm64Runtime = !crossTarget || compileTarget->Arch == "aarch64";
   for (int index = firstArgument; index < argc; ++index) {
     const std::string_view argument(argv[index]);
     if (argument == "--")
       break;
-    if ((argument == "-target" || argument == "--target") && index + 1 < argc)
-      rawTarget = argv[++index];
-    else if (argument.starts_with("--target="))
-      rawTarget = argument.substr(9);
-    else if (argument.starts_with("-target="))
-      rawTarget = argument.substr(8);
-    else if (argument == "-arch" && index + 1 < argc) {
+    if (argument == "-arch" && index + 1 < argc) {
       const std::string_view arch(argv[++index]);
       arm64Runtime &= arch == "arm64" || arch == "aarch64";
     }
   }
-  CompileTarget rawPlatform;
-  const bool knownRawTarget = !rawTarget.empty() && parseCompileTarget(rawTarget, rawPlatform);
-  const CompileTarget *platform = rawTarget.empty() ? compileTarget :
-      knownRawTarget ? &rawPlatform : nullptr;
-  const bool defaultPlatform = rawTarget.empty() && !crossTarget;
+  const CompileTarget *platform = compileTarget;
 #ifdef __APPLE__
-  const bool defaultApple = defaultPlatform;
+  const bool defaultApple = !crossTarget;
 #else
   const bool defaultApple = false;
 #endif
@@ -1057,8 +1053,6 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
       platform->Arch == "x86_64";
   const std::string nativeCxxRuntimeRoot = x86MacRuntime
       ? "/__llvm/targets/x86_64-macos" : "/__llvm";
-  if (!rawTarget.empty())
-    arm64Runtime &= knownRawTarget && rawPlatform.Arch == "aarch64";
   ActiveNativeCxxHeaders = (invokedName == "clang++" || invokedName == "clangd") && nativeMacRuntime &&
       !recursiveFrontend &&
       !hasArgument(argc, argv, firstArgument, "-nostdinc++") &&
@@ -1374,12 +1368,12 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
         linkerOption = "-fuse-ld=lld";
         arguments.push_back(linkerOption.data());
       }
-      if ((crossTarget || !rawTarget.empty()) && !applePlatform &&
+      if (crossTarget && !applePlatform &&
           !hasArgumentPrefix(argc, argv, firstArgument, "-B")) {
         embeddedBinOption = "-B/__llvm/bin";
         arguments.push_back(embeddedBinOption.data());
       }
-      if (rawTarget.empty() && (compileTarget == nullptr || compileTarget->Os != "wasi")) {
+      if (compileTarget == nullptr || compileTarget->Os != "wasi") {
         if (!hasArgumentPrefix(argc, argv, firstArgument, "--ld-path=")) {
           const bool msvcTarget = platform && platform->Os == "windows" && platform->Triple.ends_with("-msvc");
           linkerPathOption = std::string("--ld-path=/__llvm/bin/") +
@@ -1786,7 +1780,7 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
     return runBundle(mc, "llvm-mc", static_cast<int>(pointers.size()), pointers.data(), 0, {}, target);
 #if defined(__linux__) || defined(_WIN32)
   CompileTarget nativeTarget;
-  if ((!target || target->Requested == "native") && !hasMCOption(argc, argv, first, "target")) {
+  if (!target || target->Requested == "native") {
 #ifdef _WIN32
     parseCompileTarget("x86_64-windows-gnu", nativeTarget);
 #elif defined(__aarch64__)
@@ -2019,24 +2013,24 @@ void printHelp() {
       "LLVM-CLI - embedded LLVM toolchain\n\n"
       "Usage:\n"
       "  llvm <tool> [arguments]       Run any embedded tool\n"
-      "  llvm <compiler> -compile-target <arch-os[-abi]> [arguments]\n"
+      "  llvm <compiler> -target <arch-os[-abi]> [arguments]\n"
       "  llvm build [options] <sources...>  Incremental project build\n"
       "  llvm clang -incremental file.c -o app  Cache a Clang build\n"
       "  llvm run <tool> [arguments]   Explicit tool invocation\n\n"
       "Cross compilation:\n"
-      "  llvm cc -compile-target x86_64-linux-musl file.c -c -o file.o\n"
-      "  llvm cc -compile-target 'MIPS:BE:32:default' file.c -c\n"
-      "  llvm c++ -compile-target <arch-os-abi> file.cpp -c\n"
-      "  llvm c++ -O2 -compile-target <arch-os-abi> file.cpp -c\n"
-      "  llvm fortran -compile-target <arch-os-abi> file.f90 -c\n"
-      "  llvm llc -compile-target <arch-os-abi> module.ll -o module.o\n"
-      "  llvm asm -compile-target <arch-os-abi> file.s -o file.o\n"
+      "  llvm cc -target x86_64-linux-musl file.c -c -o file.o\n"
+      "  llvm cc -target 'MIPS:BE:32:default' file.c -c\n"
+      "  llvm c++ -target <arch-os-abi> file.cpp -c\n"
+      "  llvm c++ -O2 -target <arch-os-abi> file.cpp -c\n"
+      "  llvm fortran -target <arch-os-abi> file.f90 -c\n"
+      "  llvm llc -target <arch-os-abi> module.ll -o module.o\n"
+      "  llvm asm -target <arch-os-abi> file.s -o file.o\n"
       "  llvm compile-targets          Show target and linking support\n"
       "  llvm compile-targets ghidra   Show Ghidra processor mappings\n\n"
       "Assembly and linking:\n"
-      "  llvm asm -input-target <arch-os[-abi]> -compile-target <arch-os[-abi]> FILE\n"
+      "  llvm asm -input-target <arch-os[-abi]> -target <arch-os[-abi]> FILE\n"
       "    -input-target selects the source ABI, for example x86_64-linux-gnu.\n"
-      "    -compile-target selects the output, for example arm64-macos.\n"
+      "    -target selects the output, for example arm64-macos.\n"
       "    -fasm-entry=LABEL selects a label in the translated source.\n"
       "    -Omax uses -O3 and full LTO when linking a translation.\n"
       "    Use llvm help asm for syntax, output, and LTO options.\n"
@@ -2236,7 +2230,7 @@ bool printExtras(std::string requested = {}) {
         "  llvm update [-check]       Install or check a verified GitHub release\n"
         "  llvm build                  Incremental C/C++ project build\n\n"
         "Added flag (compiler commands):\n"
-        "  llvm <compiler> -compile-target <arch-os-abi> [arguments]\n"
+        "  llvm <compiler> -target <arch-os-abi> [arguments]\n"
         "  llvm clang|c++ -incremental [Clang arguments]\n"
         "  Applies to cc, c++, cpp, clang, clang++, clang-cpp, "
         "clang-cl, flang, flang-new, fortran, llc, asm, and mc.\n"
@@ -2269,7 +2263,7 @@ bool printExtras(std::string requested = {}) {
   std::cout << requested << "\n  embedded tool: " << canonical << '\n';
   if (isCompilerCommand(canonical)) {
     std::cout << CompileTargetHelp << "  syntax: llvm " << requested
-              << " -compile-target <arch-os[-abi]> [arguments]\n";
+              << " -target <arch-os[-abi]> [arguments]\n";
     if (canonical == "clang" || canonical == "clang++")
       std::cout << "  added flag: -incremental (optional -build-dir PATH)\n";
   } else {
@@ -2741,6 +2735,7 @@ int main(int argc, char **argv) {
     targetCommand = canonicalTool(std::move(targetCommand));
   }
   CompileTarget compileTarget;
+  std::string_view targetSpelling;
   bool selectedTarget = false;
   std::vector<char *> filteredArguments;
   filteredArguments.reserve(static_cast<std::size_t>(argc) + 1);
@@ -2751,26 +2746,35 @@ int main(int argc, char **argv) {
       filteredArguments.insert(filteredArguments.end(), argv + index, argv + argc);
       break;
     }
-    if (argument == "-compile-target" ||
-        argument.starts_with("-compile-target=")) {
+    if (argument == "-Xclang" || argument == "-Xlinker" ||
+        argument == "-Xassembler" || argument == "-Xflang") {
+      filteredArguments.push_back(argv[index]);
+      if (index + 1 < argc)
+        filteredArguments.push_back(argv[++index]);
+      continue;
+    }
+    const auto equal = argument.find('=');
+    const auto option = argument.substr(0, equal);
+    if (option == "-compile-target" ||
+        ((option == "-target" || option == "--target") && isCompilerCommand(targetCommand))) {
       if (!targetCommand.empty() && !isCompilerCommand(targetCommand)) {
-        std::cerr << "LLVM: -compile-target is only for compiler commands; '"
+        std::cerr << "LLVM: -target is only for compiler commands; '"
                   << targetCommandName << "' is not a compiler\n";
         return 2;
       }
       if (selectedTarget) {
-        std::cerr << "LLVM: -compile-target may be specified only once\n";
+        std::cerr << "LLVM: -target may be specified only once\n";
         return 2;
       }
-      const std::string_view value = argument == "-compile-target"
+      targetSpelling = equal == std::string_view::npos
           ? (index + 1 < argc ? std::string_view(argv[++index])
                               : std::string_view{})
-          : argument.substr(sizeof("-compile-target=" ) - 1);
-      if (!parseCompileTarget(value, compileTarget)) {
+          : argument.substr(equal + 1);
+      if (!parseCompileTarget(targetSpelling, compileTarget)) {
         if (!compileTarget.Error.empty())
           std::cerr << "LLVM: " << compileTarget.Error << '\n';
         else
-          std::cerr << "LLVM: expected -compile-target <arch-os[-abi]>, a full LLVM triple, "
+          std::cerr << "LLVM: expected -target <arch-os[-abi]>, a full LLVM triple, "
                        "or a Ghidra processor ID (for example, x86_64-linux-musl)\n";
         return 2;
       }
@@ -2821,7 +2825,7 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
     std::vector<std::string> command{std::string(compiler)};
     if (!target.empty()) {
-      command.emplace_back("-compile-target");
+      command.emplace_back("-target");
       command.emplace_back(target);
     }
     command.insert(command.end(), options.begin(), options.end());
@@ -2961,11 +2965,7 @@ int main(int argc, char **argv) {
 #if defined(__linux__) || defined(_WIN32)
   if (isClangDriver(requested) && requested != "clang-cl" &&
       (!selectedTarget || compileTarget.Requested == "native") &&
-      (firstArgument >= argc || !std::string_view(argv[firstArgument]).starts_with("-cc1")) &&
-      !hasArgument(argc, argv, firstArgument, "-target") &&
-      !hasArgument(argc, argv, firstArgument, "--target") &&
-      !hasArgumentPrefix(argc, argv, firstArgument, "--target=") &&
-      !hasArgumentPrefix(argc, argv, firstArgument, "-target=")) {
+      (firstArgument >= argc || !std::string_view(argv[firstArgument]).starts_with("-cc1"))) {
 #ifdef _WIN32
     parseCompileTarget("x86_64-windows-gnu", compileTarget);
 #else
@@ -3064,7 +3064,7 @@ int main(int argc, char **argv) {
   const std::string bundle = resolveTool(requested);
   if (!bundle.empty()) {
     if (selectedTarget && !isCompilerCommand(requested)) {
-      std::cerr << "LLVM: -compile-target requires an embedded compiler command\n";
+      std::cerr << "LLVM: -target requires an embedded compiler command\n";
       return 2;
     }
     if (selectedTarget && isFlangDriver(requested) &&
@@ -3084,27 +3084,23 @@ int main(int argc, char **argv) {
     if (selectedTarget && isMachineCodeCommand(requested) &&
         (hasMCOption(argc, argv, firstArgument, "triple") ||
          hasMCOption(argc, argv, firstArgument, "arch"))) {
-      std::cerr << "LLVM: use either -compile-target or the assembler's --triple/--arch\n";
+      std::cerr << "LLVM: use either -target or the assembler's --triple/--arch\n";
       return 2;
     }
     if ((isClangDriver(requested) || isFlangDriver(requested) || requested == "clangd") &&
         (!selectedTarget || compileTarget.Os == "macos"))
       configureAppleSdk();
-    if (selectedTarget &&
-        (hasArgument(argc, argv, firstArgument, "-target") ||
-         hasArgumentPrefix(argc, argv, firstArgument, "--target=") ||
-         hasArgumentPrefix(argc, argv, firstArgument, "-target=") ||
-         (requested == "llc" &&
-          hasArgumentPrefix(argc, argv, firstArgument, "-mtriple")))) {
-      std::cerr << "LLVM: use either -compile-target or Clang's "
-                   "-target/--target, not both\n";
+    if (selectedTarget && requested == "llc" &&
+        hasArgumentPrefix(argc, argv, firstArgument, "-mtriple")) {
+      std::cerr << "LLVM: use either -target or llc's -mtriple\n";
       return 2;
     }
     if ((requested == "clang" || requested == "clang++") &&
         (hasArgument(argc, argv, firstArgument, "-incremental") ||
          hasArgument(argc, argv, firstArgument, "--incremental")))
       return runIncrementalClang(argc, argv, firstArgument, requested,
-          selectedTarget ? compileTarget.Requested : "", MainExecutablePath,
+          selectedTarget ? (targetSpelling.empty() ? std::string_view(compileTarget.Requested)
+                                                   : targetSpelling) : "", MainExecutablePath,
           invokeBuildCompiler);
     if (requested == "asm")
       return runAssembler(argc, argv, firstArgument, selectedTarget ? &compileTarget : nullptr);
