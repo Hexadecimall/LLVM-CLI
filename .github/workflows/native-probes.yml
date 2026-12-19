@@ -90,7 +90,8 @@ jobs:
 
                   assert '23.1.6' in invoke(['cc', '--version'])
                   assert '23.1.6' in invoke(['nm', '--version'])
-                  if 'llvm-as' in invoke(['list']).splitlines():
+                  available = invoke(['list']).splitlines()
+                  if 'llvm-as' in available:
                       ir = Path('probe.ll')
                       ir.write_text('define i32 @answer() { ret i32 42 }\n')
                       invoke(['as', str(ir), '-o', 'probe.bc'])
@@ -127,6 +128,27 @@ jobs:
                   assert Path('hello-macos').read_bytes()[:4] == bytes.fromhex('cffaedfe')
                   invoke(['cc', '-compile-target', 'wasm32-wasi', str(source), '-o', 'hello.wasm'])
                   assert Path('hello.wasm').read_bytes()[:4] == b'\0asm'
+                  if 'asm' in available:
+                      assert '23.1.6' in invoke(['mc', '--version'])
+                      assembly = Path('probe.s')
+                      assembly.write_text('.text\n.globl _start\n_start:\n'
+                                          '  mov x0, #42\n  mov x8, #93\n  svc #0\n')
+                      invoke(['asm', '--input-target', 'aarch64-linux-musl', '--optimize', 'max',
+                              '-compile-target', target, str(assembly), '-o', str(output)])
+                      result = subprocess.run([str(output)], env=environment, timeout=30)
+                      assert result.returncode == 42
+                      assembly.write_text('  AREA |.text|, CODE, ARM64\n'
+                                          '  IMPORT |ExitProcess|\n  ENTRY\n'
+                                          '  MOV w0, #42\n  BL |ExitProcess|\n  END\n')
+                      invoke(['asm', '--input-target', 'aarch64-windows-msvc', '--syntax', 'armasm',
+                              '-compile-target', target, str(assembly), '-o', str(output)])
+                      assert subprocess.run([str(output)], env=environment, timeout=30).returncode == 42
+                      assembly.write_text('EXTERN ExitProcess:PROC\n.code\n'
+                                          'start PROC\n  sub rsp, 40\n  mov ecx, 42\n'
+                                          '  call ExitProcess\nstart ENDP\nEND start\n')
+                      invoke(['asm', '--input-target', 'x86_64-windows-msvc', '--syntax', 'masm',
+                              '-compile-target', other_target, str(assembly), '-o', str(other_output)])
+                      assert other_output.read_bytes().startswith(other_magic)
                   continue
               result = subprocess.run([str(executable)], env=environment,
                                       capture_output=True, text=True, timeout=60)
