@@ -113,6 +113,7 @@ jobs:
                       assert invoke(['clang-format', str(unformatted)]).strip() == 'int value = 42;'
                   if 'bzip2' in available:
                       import bz2
+                      assert 'bzip2' in invoke(['licenses', 'bzip2'])
                       payload = b'embedded bzip2\x00\r\n\xff'
                       data = Path('bzip-input')
                       data.write_bytes(payload)

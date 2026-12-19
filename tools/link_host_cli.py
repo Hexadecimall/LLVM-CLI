@@ -94,6 +94,10 @@ def stage_payload(volume, build, output, packer, run):
         stage_tree(targets, payload / "root/targets")
     stage_tree(overlay / "lib/clang/23", payload / "root/lib/clang/23")
     stage_tree(overlay / "include/c++", payload / "root/include/c++")
+    notices = payload / "root/share/licenses"
+    stage_tree(PROJECT / "licenses", notices)
+    reuse(PROJECT / "LICENSE", notices / "llvm-cli/LICENSE")
+    reuse(volume / "source/llvm/LICENSE.TXT", notices / "llvm/LICENSE")
     for name in ("libc++.a", "libc++abi.a", "libunwind.a"):
         reuse(overlay / "lib" / name, payload / "root/lib" / name)
     for system in ("linux", "windows"):
