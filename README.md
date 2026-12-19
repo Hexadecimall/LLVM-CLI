@@ -57,7 +57,7 @@ x86-64 Linux and Windows, the default installers use the core preview if the
 latest stable release lacks that host. The preview includes the embedded
 C/C++ toolchain, assembly tools, and bzip2 commands. [Native installer preview](https://github.com/Hexadecimall/LLVM-CLI/releases/tag/native-preview-23.1.6-2)
 
-Starting with 1.8.0, `llvm update --check` checks GitHub for a newer native
+Starting with 1.8.0, `llvm update -check` checks GitHub for a newer native
 release; `llvm update` downloads, verifies, and atomically replaces the
 installed executable. Networking, TLS certificates, decompression, and hashing
 use embedded resources. It does not launch an installer, shell, or external
@@ -122,7 +122,7 @@ llvm wasm-ld --version
 ```
 
 `llvm ld` and `llvm lld` use embedded LLD. They infer ELF, Mach-O, COFF, or
-WebAssembly from input objects and recognized linker flags. Use `--target`
+WebAssembly from input objects and recognized linker flags. Use `-target`
 to select the linker's format when inputs are ambiguous. The selected linker
 uses its own options for entry points, architecture, and platform versions.
 `-flavor gnu`, `-flavor darwin`, `-flavor link`, and `-flavor wasm` also select
@@ -132,35 +132,35 @@ commands remain available directly.
 ### Assembly
 
 `llvm asm` assembles and links an executable in one invocation. Use `-c` or
-an `.o` or `.obj` output name to keep an object, or `--link` to link regardless
+an `.o` or `.obj` output name to keep an object, or `-link` to link regardless
 of the suffix. LLVM's integrated assembler handles native source and
 preprocessed `.S` files. Linking accepts Clang driver options such as `-shared`,
-`-nostdlib`, `-L`, `-l`, and `-Wl,`. `--entry` selects a custom link entry point.
+`-nostdlib`, `-L`, `-l`, and `-Wl,`. `-e` selects a custom link entry point.
 
 The assembly command runs on macOS and on the x86-64 Linux and Windows core
 prebuilds. [Host validation pre-release](https://github.com/Hexadecimall/LLVM-CLI/releases/tag/host-probes-23.1.6)
 
 ```sh
 llvm asm -compile-target arm64-macos main.s -o main
-llvm asm -compile-target x86_64-linux-musl -nostdlib --entry _start exit.s -o exit-linux
-llvm asm --input-target x86_64-linux-gnu -compile-target arm64-macos exit.s -o exit-mac
-llvm asm --input-target aarch64-linux-musl -compile-target x86_64-windows-gnu arm.s -o exit.exe
-llvm asm --input-target x86_64-windows-msvc --syntax masm -compile-target arm64-macos win.asm -o win-mac
-llvm asm --input-target aarch64-windows-msvc --syntax armasm -compile-target aarch64-linux-musl win-arm.asm -o win-arm-linux
-llvm asm --input-target x86_64-macos -compile-target wasm32-wasi main.s -o main.wasm
-llvm mc -compile-target x86_64-linux-musl --filetype=obj exit.s -o exit.o
-llvm lld --target x86_64-linux-musl -e _start exit.o -o exit-linux
+llvm asm -compile-target x86_64-linux-musl -nostdlib -e _start exit.s -o exit-linux
+llvm asm -input-target x86_64-linux-gnu -compile-target arm64-macos -Omax exit.s -o exit-mac
+llvm asm -input-target aarch64-linux-musl -compile-target x86_64-windows-gnu arm.s -o exit.exe
+llvm asm -input-target x86_64-windows-msvc -masm=masm -compile-target arm64-macos win.asm -o win-mac
+llvm asm -input-target aarch64-windows-msvc -masm=armasm -compile-target aarch64-linux-musl win-arm.asm -o win-arm-linux
+llvm asm -input-target x86_64-macos -compile-target wasm32-wasi main.s -o main.wasm
+llvm mc -compile-target x86_64-linux-musl -filetype=obj exit.s -o exit.o
+llvm lld -target x86_64-linux-musl -e _start exit.o -o exit-linux
 ```
 
-`--input-target <arch-os[-abi]>` describes the source CPU and ABI. For example,
+`-input-target <arch-os[-abi]>` describes the source CPU and ABI. For example,
 use `x86_64-linux-gnu` for x86-64 GNU/Linux assembly and
 `aarch64-windows-msvc` for Windows ARM64 assembly. `-compile-target <arch-os[-abi]>`
 selects the output, such as `arm64-macos`. Translation accepts x86-64
 and ARM64 Linux, macOS, and Windows assembly. Use Intel or AT&T syntax on
-x86-64, MASM for Windows x86-64, and unified syntax or `--syntax armasm` on
+x86-64, MASM for Windows x86-64, and unified syntax or `-masm=armasm` on
 ARM64. The ARMASM dialect supports common directives such as `AREA`, `EQU`,
-`DCB`, `PROC`, and `ENTRY`. `--source-entry`
-selects a starting label and `--define NAME=INTEGER` supplies assembly
+`DCB`, `PROC`, and `ENTRY`. `-fasm-entry=LABEL`
+selects a starting label and `-defsym=NAME=INTEGER` supplies assembly
 constants. The translator covers scalar integer and memory operations,
 branches, calls, stacks, and common data directives. Its Unix runtime handles
 read, write, close, seek, getpid, and exit. Windows standard-handle I/O,
@@ -168,18 +168,17 @@ process exit, and a set of common imported calls are supported. SIMD,
 arbitrary OS imports and syscalls, and specialized instruction sets remain
 in native assembly mode or require source changes.
 
-To link raw assembly with your own entry point, use `-nostdlib --entry SYMBOL`.
-Translations use `--source-entry LABEL` and link against the destination
+To link raw assembly with your own entry point, use `-nostdlib -e SYMBOL`.
+Translations use `-fasm-entry=LABEL` and link against the destination
 runtime. Embedded LLD also supports shared-library output with `-shared`.
 
-Translation defaults to `-O2`. Use `-O0` through `-O3`, `-Os`, `-Oz`, or
-`--optimize LEVEL` to choose the optimizer setting. `-Omax` and `--optimize max`
-select `-O3` and full LTO when linking a translation. Use `--lto=thin` or
-`--lto=off` to override the LTO mode. `--cpu` picks
-the destination CPU for tuning and instruction selection. Use `-g` to map
-translated instructions to source lines. `--emit=assembly` or
-`--emit=llvm-ir` writes an intermediate representation. `--linker-arg` and
-`-Wl,` pass options to the embedded linker.
+Translation defaults to `-O2`. Use `-O0` through `-O3`, `-Os`, or `-Oz` to
+choose the optimizer setting. `-Omax` selects `-O3` and full LTO when linking
+a translation. Use `-flto=thin` or `-fno-lto` to override LTO. Select the
+destination CPU with `-mcpu=CPU` on ARM64 or `-march=CPU` on x86. Use `-g`
+to map translated instructions to source lines. `-S` emits assembly,
+`-S -emit-llvm` emits textual LLVM IR, and `-c -emit-llvm` emits bitcode.
+`-Xlinker` and `-Wl,` pass options to the embedded linker.
 
 `llvm mc` provides encoding, lexing, and disassembly controls and accepts the
 same `-compile-target` syntax. `llvm as` assembles LLVM IR into bitcode, and
@@ -255,9 +254,9 @@ in a durable `.llvm-cli-build` directory in the current project, checks local
 header dependencies, and links again only when inputs or flags changed:
 
 ```sh
-llvm build --output app src/main.cpp src/helper.cpp
-llvm build --target x86_64-linux-musl --output app-linux src/main.c
-llvm build --release --output app src/main.cpp --cflag=-Iinclude --ldflag=-lm
+llvm build -o app src/main.cpp src/helper.cpp
+llvm build -target x86_64-linux-musl -o app-linux src/main.c
+llvm build -release -o app src/main.cpp -cflag=-Iinclude -ldflag=-lm
 llvm clang -incremental src/main.c -o app
 llvm c++ -incremental -compile-target x86_64-linux-musl src/main.cpp -o app-linux
 ```
@@ -269,13 +268,13 @@ object location. With `-c`, use one source per command. Unsupported driver
 options report an error instead of changing compilation semantics; omit
 `-incremental` to pass those invocations straight to Clang.
 
-Use `--build-dir PATH` to choose another project-local build directory, and
-add `.llvm-cli-build/` to the project's `.gitignore`. `--release` enables
-`-O3 -flto=thin`; debug-oriented builds default to `-O0`. `--cflag` and
-`--ldflag` are repeatable. External libraries remain explicit: adding a
+Use `-build-dir PATH` to choose another project-local build directory, and
+add `.llvm-cli-build/` to the project's `.gitignore`. `-release` enables
+`-O3 -flto=thin`; debug-oriented builds default to `-O0`. `-cflag` and
+`-ldflag` are repeatable. External libraries remain explicit: adding a
 header search path does not link its library. For example, Homebrew fmt needs
-`--ldflag=-lfmt` and, if outside the default search path, a suitable
-`--ldflag=-L...`; `-DFMT_HEADER_ONLY` is an alternative when fmt's header-only
+`-ldflag=-lfmt` and, if outside the default search path, a suitable
+`-ldflag=-L...`; `-DFMT_HEADER_ONLY` is an alternative when fmt's header-only
 mode is appropriate. This build command does not yet orchestrate Fortran.
 
 ## Source and licensing

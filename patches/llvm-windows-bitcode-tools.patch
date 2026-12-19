@@ -1,0 +1,718 @@
+--- a/llvm/tools/llvm-as/llvm-as.cpp
++++ b/llvm/tools/llvm-as/llvm-as.cpp
+@@ -32,57 +32,66 @@
+ 
+ static cl::OptionCategory AsCat("llvm-as Options");
+ 
+-static cl::opt<std::string>
+-    InputFilename(cl::Positional, cl::desc("<input .ll file>"), cl::init("-"));
++namespace {
++struct ToolOptions {
++  cl::SubCommand Command{"as"};
+ 
+-static cl::opt<std::string> OutputFilename("o",
+-                                           cl::desc("Override output filename"),
+-                                           cl::value_desc("filename"),
+-                                           cl::cat(AsCat));
++  cl::opt<std::string> InputFilename{cl::Positional, cl::desc("<input .ll file>"), cl::init("-"), cl::sub(Command)};
+ 
+-static cl::opt<bool> Force("f", cl::desc("Enable binary output on terminals"),
+-                           cl::cat(AsCat));
++  cl::opt<std::string> OutputFilename{"o",
++                                             cl::desc("Override output filename"),
++                                             cl::value_desc("filename"),
++                                             cl::cat(AsCat), cl::sub(Command)};
+ 
+-static cl::opt<bool> DisableOutput("disable-output", cl::desc("Disable output"),
+-                                   cl::init(false), cl::cat(AsCat));
++  cl::opt<bool> Force{"f", cl::desc("Enable binary output on terminals"),
++                             cl::cat(AsCat), cl::sub(Command)};
+ 
+-static cl::opt<bool> EmitModuleHash("module-hash", cl::desc("Emit module hash"),
+-                                    cl::init(false), cl::cat(AsCat));
++  cl::opt<bool> DisableOutput{"disable-output", cl::desc("Disable output"),
++                                     cl::init(false), cl::cat(AsCat), cl::sub(Command)};
+ 
+-static cl::opt<bool> DumpAsm("d", cl::desc("Print assembly as parsed"),
+-                             cl::Hidden, cl::cat(AsCat));
++  cl::opt<bool> EmitModuleHash{"module-hash", cl::desc("Emit module hash"),
++                                      cl::init(false), cl::cat(AsCat), cl::sub(Command)};
+ 
+-static cl::opt<bool>
+-    DisableVerify("disable-verify", cl::Hidden,
+-                  cl::desc("Do not run verifier on input LLVM (dangerous!)"),
+-                  cl::cat(AsCat));
++  cl::opt<bool> DumpAsm{"d", cl::desc("Print assembly as parsed"),
++                               cl::Hidden, cl::cat(AsCat), cl::sub(Command)};
+ 
+-static cl::opt<std::string> ClDataLayout("data-layout",
+-                                         cl::desc("data layout string to use"),
+-                                         cl::value_desc("layout-string"),
+-                                         cl::init(""), cl::cat(AsCat));
++  cl::opt<bool> DisableVerify{"disable-verify", cl::Hidden,
++                    cl::desc("Do not run verifier on input LLVM (dangerous!)"),
++                    cl::cat(AsCat), cl::sub(Command)};
++
++  cl::opt<std::string> ClDataLayout{"data-layout",
++                                           cl::desc("data layout string to use"),
++                                           cl::value_desc("layout-string"),
++                                           cl::init(""), cl::cat(AsCat), cl::sub(Command)};
++};
++
++ToolOptions &toolOptions() {
++  static ToolOptions Options;
++  return Options;
++}
++} // namespace
+ 
+ static void WriteOutputFile(const Module *M, const ModuleSummaryIndex *Index) {
+   // Infer the output filename if needed.
+-  if (OutputFilename.empty()) {
+-    if (InputFilename == "-") {
+-      OutputFilename = "-";
++  if (toolOptions().OutputFilename.empty()) {
++    if (toolOptions().InputFilename == "-") {
++      toolOptions().OutputFilename = "-";
+     } else {
+-      StringRef IFN = InputFilename;
+-      OutputFilename = (IFN.ends_with(".ll") ? IFN.drop_back(3) : IFN).str();
+-      OutputFilename += ".bc";
++      StringRef IFN = toolOptions().InputFilename;
++      toolOptions().OutputFilename = (IFN.ends_with(".ll") ? IFN.drop_back(3) : IFN).str();
++      toolOptions().OutputFilename += ".bc";
+     }
+   }
+ 
+   std::error_code EC;
+   std::unique_ptr<ToolOutputFile> Out(
+-      new ToolOutputFile(OutputFilename, EC, sys::fs::OF_None));
++      new ToolOutputFile(toolOptions().OutputFilename, EC, sys::fs::OF_None));
+   if (EC) {
+     errs() << EC.message() << '\n';
+     exit(1);
+   }
+ 
+-  if (Force || !CheckBitcodeOutputToConsole(Out->os())) {
++  if (toolOptions().Force || !CheckBitcodeOutputToConsole(Out->os())) {
+     const ModuleSummaryIndex *IndexToWrite = nullptr;
+     // Don't attempt to write a summary index unless it contains any entries or
+     // has non-zero flags. The latter is used to assemble dummy index files for
+@@ -96,7 +105,7 @@
+       // If both are empty, this will give an empty module block, which is
+       // the expected behavior.
+       WriteBitcodeToFile(*M, Out->os(), /* ShouldPreserveUseListOrder */ true,
+-                         IndexToWrite, EmitModuleHash);
++                         IndexToWrite, toolOptions().EmitModuleHash);
+     else
+       // Otherwise, with an empty Module but non-empty Index, we write a
+       // combined index.
+@@ -109,23 +118,23 @@
+ 
+ int main(int argc, char **argv) {
+   InitLLVM X(argc, argv);
+-  cl::HideUnrelatedOptions(AsCat);
++  cl::HideUnrelatedOptions(AsCat, toolOptions().Command);
+   cl::ParseCommandLineOptions(argc, argv, "llvm .ll -> .bc assembler\n");
+   LLVMContext Context;
+ 
+   // Parse the file now...
+   SMDiagnostic Err;
+   auto SetDataLayout = [](StringRef, StringRef) -> std::optional<std::string> {
+-    if (ClDataLayout.empty())
++    if (toolOptions().ClDataLayout.empty())
+       return std::nullopt;
+-    return ClDataLayout;
++    return toolOptions().ClDataLayout;
+   };
+   ParsedModuleAndIndex ModuleAndIndex;
+-  if (DisableVerify) {
++  if (toolOptions().DisableVerify) {
+     ModuleAndIndex = parseAssemblyFileWithIndexNoUpgradeDebugInfo(
+-        InputFilename, Err, Context, nullptr, SetDataLayout);
++        toolOptions().InputFilename, Err, Context, nullptr, SetDataLayout);
+   } else {
+-    ModuleAndIndex = parseAssemblyFileWithIndex(InputFilename, Err, Context,
++    ModuleAndIndex = parseAssemblyFileWithIndex(toolOptions().InputFilename, Err, Context,
+                                                 nullptr, SetDataLayout);
+   }
+   std::unique_ptr<Module> M = std::move(ModuleAndIndex.Mod);
+@@ -136,7 +145,7 @@
+ 
+   std::unique_ptr<ModuleSummaryIndex> Index = std::move(ModuleAndIndex.Index);
+ 
+-  if (!DisableVerify) {
++  if (!toolOptions().DisableVerify) {
+     std::string ErrorStr;
+     raw_string_ostream OS(ErrorStr);
+     if (verifyModule(*M, &OS)) {
+@@ -148,13 +157,13 @@
+     // TODO: Implement and call summary index verifier.
+   }
+ 
+-  if (DumpAsm) {
++  if (toolOptions().DumpAsm) {
+     errs() << "Here's the assembly:\n" << *M;
+     if (Index.get() && Index->begin() != Index->end())
+       Index->print(errs());
+   }
+ 
+-  if (!DisableOutput)
++  if (!toolOptions().DisableOutput)
+     WriteOutputFile(M.get(), Index.get());
+ 
+   return 0;
+--- a/llvm/tools/llvm-dis/llvm-dis.cpp
++++ b/llvm/tools/llvm-dis/llvm-dis.cpp
+@@ -54,42 +54,50 @@
+ 
+ static cl::OptionCategory DisCategory("Disassembler Options");
+ 
+-static cl::list<std::string> InputFilenames(cl::Positional,
+-                                            cl::desc("[input bitcode]..."),
+-                                            cl::cat(DisCategory));
+-
+-static cl::opt<std::string> OutputFilename("o",
+-                                           cl::desc("Override output filename"),
+-                                           cl::value_desc("filename"),
+-                                           cl::cat(DisCategory));
+-
+-static cl::opt<bool> Force("f", cl::desc("Enable binary output on terminals"),
+-                           cl::cat(DisCategory));
+-
+-static cl::opt<bool> DontPrint("disable-output",
+-                               cl::desc("Don't output the .ll file"),
+-                               cl::Hidden, cl::cat(DisCategory));
+-
+-static cl::opt<bool>
+-    SetImporting("set-importing",
+-                 cl::desc("Set lazy loading to pretend to import a module"),
+-                 cl::Hidden, cl::cat(DisCategory));
+-
+-static cl::opt<bool>
+-    ShowAnnotations("show-annotations",
+-                    cl::desc("Add informational comments to the .ll file"),
+-                    cl::cat(DisCategory));
+-
+-static cl::opt<bool>
+-    MaterializeMetadata("materialize-metadata",
+-                        cl::desc("Load module without materializing metadata, "
+-                                 "then materialize only the metadata"),
+-                        cl::cat(DisCategory));
+-
+-static cl::opt<bool> PrintThinLTOIndexOnly(
+-    "print-thinlto-index-only",
+-    cl::desc("Only read thinlto index and print the index as LLVM assembly."),
+-    cl::init(false), cl::Hidden, cl::cat(DisCategory));
++namespace {
++struct ToolOptions {
++  cl::SubCommand Command{"dis"};
++
++  cl::list<std::string> InputFilenames{cl::Positional,
++                                              cl::desc("[input bitcode]..."),
++                                              cl::cat(DisCategory), cl::sub(Command)};
++
++  cl::opt<std::string> OutputFilename{"o",
++                                             cl::desc("Override output filename"),
++                                             cl::value_desc("filename"),
++                                             cl::cat(DisCategory), cl::sub(Command)};
++
++  cl::opt<bool> Force{"f", cl::desc("Enable binary output on terminals"),
++                             cl::cat(DisCategory), cl::sub(Command)};
++
++  cl::opt<bool> DontPrint{"disable-output",
++                                 cl::desc("Don't output the .ll file"),
++                                 cl::Hidden, cl::cat(DisCategory), cl::sub(Command)};
++
++  cl::opt<bool> SetImporting{"set-importing",
++                   cl::desc("Set lazy loading to pretend to import a module"),
++                   cl::Hidden, cl::cat(DisCategory), cl::sub(Command)};
++
++  cl::opt<bool> ShowAnnotations{"show-annotations",
++                      cl::desc("Add informational comments to the .ll file"),
++                      cl::cat(DisCategory), cl::sub(Command)};
++
++  cl::opt<bool> MaterializeMetadata{"materialize-metadata",
++                          cl::desc("Load module without materializing metadata, "
++                                   "then materialize only the metadata"),
++                          cl::cat(DisCategory), cl::sub(Command)};
++
++  cl::opt<bool> PrintThinLTOIndexOnly{
++      "print-thinlto-index-only",
++      cl::desc("Only read thinlto index and print the index as LLVM assembly."),
++      cl::init(false), cl::Hidden, cl::cat(DisCategory), cl::sub(Command)};
++};
++
++ToolOptions &toolOptions() {
++  static ToolOptions Options;
++  return Options;
++}
++} // namespace
+ 
+ static void printDebugLoc(const DebugLoc &DL, formatted_raw_ostream &OS) {
+   OS << DL.getLine() << ":" << DL.getCol();
+@@ -175,18 +183,19 @@
+ 
+   ExitOnErr.setBanner(std::string(argv[0]) + ": error: ");
+ 
+-  cl::HideUnrelatedOptions({&DisCategory, &getColorCategory()});
++  cl::HideUnrelatedOptions({&DisCategory, &getColorCategory()},
++                           toolOptions().Command);
+   cl::ParseCommandLineOptions(argc, argv, "llvm .bc -> .ll disassembler\n");
+ 
+-  if (InputFilenames.size() < 1) {
+-    InputFilenames.push_back("-");
+-  } else if (InputFilenames.size() > 1 && !OutputFilename.empty()) {
++  if (toolOptions().InputFilenames.size() < 1) {
++    toolOptions().InputFilenames.push_back("-");
++  } else if (toolOptions().InputFilenames.size() > 1 && !toolOptions().OutputFilename.empty()) {
+     errs()
+         << "error: output file name cannot be set for multiple input files\n";
+     return 1;
+   }
+ 
+-  for (const auto &InputFilename : InputFilenames) {
++  for (const auto &InputFilename : toolOptions().InputFilenames) {
+     // Use a fresh context for each input to avoid state
+     // cross-contamination across inputs (e.g. type name collisions).
+     LLVMContext Context;
+@@ -205,7 +214,7 @@
+ 
+     const size_t N = IF.Mods.size();
+ 
+-    if (OutputFilename == "-" && N > 1)
++    if (toolOptions().OutputFilename == "-" && N > 1)
+       errs() << "only single module bitcode files can be written to stdout\n";
+ 
+     for (size_t I = 0; I < N; ++I) {
+@@ -213,10 +222,10 @@
+ 
+       std::unique_ptr<Module> M;
+ 
+-      if (!PrintThinLTOIndexOnly) {
++      if (!toolOptions().PrintThinLTOIndexOnly) {
+         M = ExitOnErr(
+-            MB.getLazyModule(Context, MaterializeMetadata, SetImporting));
+-        if (MaterializeMetadata)
++            MB.getLazyModule(Context, toolOptions().MaterializeMetadata, toolOptions().SetImporting));
++        if (toolOptions().MaterializeMetadata)
+           ExitOnErr(M->materializeMetadata());
+         else
+           ExitOnErr(M->materializeAll());
+@@ -227,10 +236,10 @@
+       if (LTOInfo.HasSummary)
+         Index = ExitOnErr(MB.getSummary());
+ 
+-      std::string FinalFilename(OutputFilename);
++      std::string FinalFilename(toolOptions().OutputFilename);
+ 
+       // Just use stdout.  We won't actually print anything on it.
+-      if (DontPrint)
++      if (toolOptions().DontPrint)
+         FinalFilename = "-";
+ 
+       if (FinalFilename.empty()) { // Unspecified output, infer it.
+@@ -257,11 +266,11 @@
+       }
+ 
+       std::unique_ptr<AssemblyAnnotationWriter> Annotator;
+-      if (ShowAnnotations)
++      if (toolOptions().ShowAnnotations)
+         Annotator.reset(new CommentWriter());
+ 
+       // All that llvm-dis does is write the assembly to a file.
+-      if (!DontPrint) {
++      if (!toolOptions().DontPrint) {
+         if (M) {
+           M->print(Out->os(), Annotator.get(),
+                    /* ShouldPreserveUseListOrder */ false);
+--- a/llvm/tools/llvm-link/llvm-link.cpp
++++ b/llvm/tools/llvm-link/llvm-link.cpp
+@@ -43,84 +43,91 @@
+ 
+ static cl::OptionCategory LinkCategory("Link Options");
+ 
+-static cl::list<std::string> InputFilenames(cl::Positional, cl::OneOrMore,
+-                                            cl::desc("<input bitcode files>"),
+-                                            cl::cat(LinkCategory));
+-
+-static cl::list<std::string> OverridingInputs(
+-    "override", cl::value_desc("filename"),
+-    cl::desc(
+-        "input bitcode file which can override previously defined symbol(s)"),
+-    cl::cat(LinkCategory));
+-
+-// Option to simulate function importing for testing. This enables using
+-// llvm-link to simulate ThinLTO backend processes.
+-static cl::list<std::string> Imports(
+-    "import", cl::value_desc("function:filename"),
+-    cl::desc("Pair of function name and filename, where function should be "
+-             "imported from bitcode in filename"),
+-    cl::cat(LinkCategory));
+-
+-// Option to support testing of function importing. The module summary
+-// must be specified in the case were we request imports via the -import
+-// option, as well as when compiling any module with functions that may be
+-// exported (imported by a different llvm-link -import invocation), to ensure
+-// consistent promotion and renaming of locals.
+-static cl::opt<std::string>
+-    SummaryIndex("summary-index", cl::desc("Module summary index filename"),
+-                 cl::init(""), cl::value_desc("filename"),
+-                 cl::cat(LinkCategory));
+-
+-static cl::opt<std::string>
+-    OutputFilename("o", cl::desc("Override output filename"), cl::init("-"),
+-                   cl::value_desc("filename"), cl::cat(LinkCategory));
+-
+-static cl::opt<bool>
+-    Internalize("internalize",
+-                cl::desc("Internalize linked symbols - maintains existing "
+-                         "linkage for the first input and converts linkage in"
+-                         " all other inputs to `internal`"),
+-                cl::cat(LinkCategory));
+-
+-static cl::opt<bool>
+-    DisableDITypeMap("disable-debug-info-type-map",
+-                     cl::desc("Don't use a uniquing type map for debug info"),
+-                     cl::cat(LinkCategory));
+-
+-static cl::opt<bool> OnlyNeeded("only-needed",
+-                                cl::desc("Link only needed symbols"),
+-                                cl::cat(LinkCategory));
+-
+-static cl::opt<bool> Force("f", cl::desc("Enable binary output on terminals"),
+-                           cl::cat(LinkCategory));
+-
+-static cl::opt<bool> DisableLazyLoad("disable-lazy-loading",
+-                                     cl::desc("Disable lazy module loading"),
+-                                     cl::cat(LinkCategory));
+-
+-static cl::opt<bool> OutputAssembly("S",
+-                                    cl::desc("Write output as LLVM assembly"),
+-                                    cl::Hidden, cl::cat(LinkCategory));
+-
+-static cl::opt<bool> Verbose("v",
+-                             cl::desc("Print information about actions taken"),
+-                             cl::cat(LinkCategory));
+-
+-static cl::opt<bool> DumpAsm("d", cl::desc("Print assembly as linked"),
+-                             cl::Hidden, cl::cat(LinkCategory));
+-
+-static cl::opt<bool> SuppressWarnings("suppress-warnings",
+-                                      cl::desc("Suppress all linking warnings"),
+-                                      cl::init(false), cl::cat(LinkCategory));
+-
+-static cl::opt<bool> NoVerify("disable-verify",
+-                              cl::desc("Do not run the verifier"), cl::Hidden,
+-                              cl::cat(LinkCategory));
+-
+-static cl::opt<bool> IgnoreNonBitcode(
+-    "ignore-non-bitcode",
+-    cl::desc("Do not report an error for non-bitcode files in archives"),
+-    cl::Hidden);
++namespace {
++struct ToolOptions {
++  cl::SubCommand Command{"llvm-link"};
++
++  cl::list<std::string> InputFilenames{cl::Positional, cl::OneOrMore,
++                                              cl::desc("<input bitcode files>"),
++                                              cl::cat(LinkCategory), cl::sub(Command)};
++
++  cl::list<std::string> OverridingInputs{
++      "override", cl::value_desc("filename"),
++      cl::desc(
++          "input bitcode file which can override previously defined symbol(s)"),
++      cl::cat(LinkCategory), cl::sub(Command)};
++
++  // Option to simulate function importing for testing. This enables using
++  // llvm-link to simulate ThinLTO backend processes.
++  cl::list<std::string> Imports{
++      "import", cl::value_desc("function:filename"),
++      cl::desc("Pair of function name and filename, where function should be "
++               "imported from bitcode in filename"),
++      cl::cat(LinkCategory), cl::sub(Command)};
++
++  // Option to support testing of function importing. The module summary
++  // must be specified in the case were we request imports via the -import
++  // option, as well as when compiling any module with functions that may be
++  // exported (imported by a different llvm-link -import invocation), to ensure
++  // consistent promotion and renaming of locals.
++  cl::opt<std::string> SummaryIndex{"summary-index", cl::desc("Module summary index filename"),
++                   cl::init(""), cl::value_desc("filename"),
++                   cl::cat(LinkCategory), cl::sub(Command)};
++
++  cl::opt<std::string> OutputFilename{"o", cl::desc("Override output filename"), cl::init("-"),
++                     cl::value_desc("filename"), cl::cat(LinkCategory), cl::sub(Command)};
++
++  cl::opt<bool> Internalize{"internalize",
++                  cl::desc("Internalize linked symbols - maintains existing "
++                           "linkage for the first input and converts linkage in"
++                           " all other inputs to `internal`"),
++                  cl::cat(LinkCategory), cl::sub(Command)};
++
++  cl::opt<bool> DisableDITypeMap{"disable-debug-info-type-map",
++                       cl::desc("Don't use a uniquing type map for debug info"),
++                       cl::cat(LinkCategory), cl::sub(Command)};
++
++  cl::opt<bool> OnlyNeeded{"only-needed",
++                                  cl::desc("Link only needed symbols"),
++                                  cl::cat(LinkCategory), cl::sub(Command)};
++
++  cl::opt<bool> Force{"f", cl::desc("Enable binary output on terminals"),
++                             cl::cat(LinkCategory), cl::sub(Command)};
++
++  cl::opt<bool> DisableLazyLoad{"disable-lazy-loading",
++                                       cl::desc("Disable lazy module loading"),
++                                       cl::cat(LinkCategory), cl::sub(Command)};
++
++  cl::opt<bool> OutputAssembly{"S",
++                                      cl::desc("Write output as LLVM assembly"),
++                                      cl::Hidden, cl::cat(LinkCategory), cl::sub(Command)};
++
++  cl::opt<bool> Verbose{"v",
++                               cl::desc("Print information about actions taken"),
++                               cl::cat(LinkCategory), cl::sub(Command)};
++
++  cl::opt<bool> DumpAsm{"d", cl::desc("Print assembly as linked"),
++                               cl::Hidden, cl::cat(LinkCategory), cl::sub(Command)};
++
++  cl::opt<bool> SuppressWarnings{"suppress-warnings",
++                                        cl::desc("Suppress all linking warnings"),
++                                        cl::init(false), cl::cat(LinkCategory), cl::sub(Command)};
++
++  cl::opt<bool> NoVerify{"disable-verify",
++                                cl::desc("Do not run the verifier"), cl::Hidden,
++                                cl::cat(LinkCategory), cl::sub(Command)};
++
++  cl::opt<bool> IgnoreNonBitcode{
++      "ignore-non-bitcode",
++      cl::desc("Do not report an error for non-bitcode files in archives"),
++      cl::Hidden, cl::sub(Command)};
++};
++
++ToolOptions &toolOptions() {
++  static ToolOptions Options;
++  return Options;
++}
++} // namespace
+ 
+ static ExitOnError ExitOnErr;
+ 
+@@ -132,10 +139,10 @@
+                                         LLVMContext &Context,
+                                         bool MaterializeMetadata = true) {
+   SMDiagnostic Err;
+-  if (Verbose)
++  if (toolOptions().Verbose)
+     errs() << "Loading '" << Buffer->getBufferIdentifier() << "'\n";
+   std::unique_ptr<Module> Result;
+-  if (DisableLazyLoad)
++  if (toolOptions().DisableLazyLoad)
+     Result = parseIR(*Buffer, Err, Context);
+   else
+     Result =
+@@ -159,7 +166,7 @@
+                                           LLVMContext &Context) {
+   std::unique_ptr<Module> Result(new Module("ArchiveModule", Context));
+   StringRef ArchiveName = Buffer->getBufferIdentifier();
+-  if (Verbose)
++  if (toolOptions().Verbose)
+     errs() << "Reading library archive file '" << ArchiveName
+            << "' to memory\n";
+   Expected<std::unique_ptr<object::Archive>> ArchiveOrError =
+@@ -180,7 +187,7 @@
+       return nullptr;
+     }
+     std::string ChildName = Ename.get().str();
+-    if (Verbose)
++    if (toolOptions().Verbose)
+       errs() << "Parsing member '" << ChildName
+              << "' of archive library to module.\n";
+     SMDiagnostic ParseErr;
+@@ -197,7 +204,7 @@
+                        MemBuf.get().getBufferStart()),
+                    reinterpret_cast<const unsigned char *>(
+                        MemBuf.get().getBufferEnd()))) {
+-      if (IgnoreNonBitcode)
++      if (toolOptions().IgnoreNonBitcode)
+         continue;
+       errs() << Argv0 << ": ";
+       WithColor::error() << "  member of archive is not a bitcode file: '"
+@@ -206,7 +213,7 @@
+     }
+ 
+     std::unique_ptr<Module> M;
+-    if (DisableLazyLoad)
++    if (toolOptions().DisableLazyLoad)
+       M = parseIR(MemBuf.get(), ParseErr, Context);
+     else
+       M = getLazyIRModule(MemoryBuffer::getMemBuffer(MemBuf.get(), false),
+@@ -219,7 +226,7 @@
+                          << "'\n";
+       return nullptr;
+     }
+-    if (Verbose)
++    if (toolOptions().Verbose)
+       errs() << "Linking member '" << ChildName << "' of archive library.\n";
+     if (L.linkInModule(std::move(M)))
+       return nullptr;
+@@ -281,7 +288,7 @@
+       WithColor::error();
+       break;
+     case DS_Warning:
+-      if (SuppressWarnings)
++      if (toolOptions().SuppressWarnings)
+         return true;
+       WithColor::warning();
+       break;
+@@ -300,10 +307,10 @@
+ 
+ /// Import any functions requested via the -import option.
+ static bool importFunctions(const char *argv0, Module &DestModule) {
+-  if (SummaryIndex.empty())
++  if (toolOptions().SummaryIndex.empty())
+     return true;
+   std::unique_ptr<ModuleSummaryIndex> Index =
+-      ExitOnErr(llvm::getModuleSummaryIndexForFile(SummaryIndex));
++      ExitOnErr(llvm::getModuleSummaryIndexForFile(toolOptions().SummaryIndex));
+ 
+   // Map of Module -> List of globals to import from the Module
+   FunctionImporter::ImportIDTable ImportIDs;
+@@ -322,7 +329,7 @@
+   // since we are synthesizing this data structure from options we need a cache
+   // to own those strings.
+   StringSet<> FileNameStringCache;
+-  for (const auto &Import : Imports) {
++  for (const auto &Import : toolOptions().Imports) {
+     // Identify the requested function and its bitcode source file.
+     size_t Idx = Import.find(':');
+     if (Idx == std::string::npos) {
+@@ -335,7 +342,7 @@
+     // Load the specified source module.
+     auto &SrcModule = ModuleLoaderCache(argv0, FileName);
+ 
+-    if (!NoVerify && verifyModule(SrcModule, &errs())) {
++    if (!toolOptions().NoVerify && verifyModule(SrcModule, &errs())) {
+       errs() << argv0 << ": " << FileName;
+       WithColor::error() << "input module is broken!\n";
+       return false;
+@@ -356,7 +363,7 @@
+       continue;
+     }
+ 
+-    if (Verbose)
++    if (toolOptions().Verbose)
+       errs() << "Importing " << FunctionName << " from " << FileName << "\n";
+ 
+     // `-import` specifies the `<filename,function-name>` pairs to import as
+@@ -408,7 +415,7 @@
+     // Note that when ODR merging types cannot verify input files in here When
+     // doing that debug metadata in the src module might already be pointing to
+     // the destination.
+-    if (DisableDITypeMap && !NoVerify && verifyModule(*M, &errs())) {
++    if (toolOptions().DisableDITypeMap && !toolOptions().NoVerify && verifyModule(*M, &errs())) {
+       errs() << argv0 << ": " << File << ": ";
+       WithColor::error() << "input module is broken!\n";
+       return false;
+@@ -416,9 +423,9 @@
+ 
+     // If a module summary index is supplied, load it so linkInModule can treat
+     // local functions/variables as exported and promote if necessary.
+-    if (!SummaryIndex.empty()) {
++    if (!toolOptions().SummaryIndex.empty()) {
+       std::unique_ptr<ModuleSummaryIndex> Index =
+-          ExitOnErr(llvm::getModuleSummaryIndexForFile(SummaryIndex));
++          ExitOnErr(llvm::getModuleSummaryIndexForFile(toolOptions().SummaryIndex));
+ 
+       // Conservatively mark all internal values as promoted, since this tool
+       // does not do the ThinLink that would normally determine what values to
+@@ -435,7 +442,7 @@
+                              /*ClearDSOLocalOnDeclarations=*/false);
+     }
+ 
+-    if (Verbose)
++    if (toolOptions().Verbose)
+       errs() << "Linking in '" << File << "'\n";
+ 
+     bool Err = false;
+@@ -454,7 +461,7 @@
+       return false;
+ 
+     // Internalization applies to linking of subsequent files.
+-    InternalizeLinkedSymbols = Internalize;
++    InternalizeLinkedSymbols = toolOptions().Internalize;
+ 
+     // All linker flags apply to linking of subsequent files.
+     ApplicableFlags = Flags;
+@@ -467,29 +474,30 @@
+   InitLLVM X(argc, argv);
+   ExitOnErr.setBanner(std::string(argv[0]) + ": ");
+ 
+-  cl::HideUnrelatedOptions({&LinkCategory, &getColorCategory()});
++  cl::HideUnrelatedOptions({&LinkCategory, &getColorCategory()},
++                           toolOptions().Command);
+   cl::ParseCommandLineOptions(argc, argv, "llvm linker\n");
+ 
+   LLVMContext Context;
+   Context.setDiagnosticHandler(std::make_unique<LLVMLinkDiagnosticHandler>(),
+                                true);
+ 
+-  if (!DisableDITypeMap)
++  if (!toolOptions().DisableDITypeMap)
+     Context.enableDebugTypeODRUniquing();
+ 
+   auto Composite = std::make_unique<Module>("llvm-link", Context);
+   Linker L(*Composite);
+ 
+   unsigned Flags = Linker::Flags::None;
+-  if (OnlyNeeded)
++  if (toolOptions().OnlyNeeded)
+     Flags |= Linker::Flags::LinkOnlyNeeded;
+ 
+   // First add all the regular input files
+-  if (!linkFiles(argv[0], Context, L, InputFilenames, Flags))
++  if (!linkFiles(argv[0], Context, L, toolOptions().InputFilenames, Flags))
+     return 1;
+ 
+   // Next the -override ones.
+-  if (!linkFiles(argv[0], Context, L, OverridingInputs,
++  if (!linkFiles(argv[0], Context, L, toolOptions().OverridingInputs,
+                  Flags | Linker::Flags::OverrideFromSrc))
+     return 1;
+ 
+@@ -497,29 +505,29 @@
+   if (!importFunctions(argv[0], *Composite))
+     return 1;
+ 
+-  if (DumpAsm)
++  if (toolOptions().DumpAsm)
+     errs() << "Here's the assembly:\n" << *Composite;
+ 
+   std::error_code EC;
+-  ToolOutputFile Out(OutputFilename, EC,
+-                     OutputAssembly ? sys::fs::OF_TextWithCRLF
++  ToolOutputFile Out(toolOptions().OutputFilename, EC,
++                     toolOptions().OutputAssembly ? sys::fs::OF_TextWithCRLF
+                                     : sys::fs::OF_None);
+   if (EC) {
+     WithColor::error() << EC.message() << '\n';
+     return 1;
+   }
+ 
+-  if (!NoVerify && verifyModule(*Composite, &errs())) {
++  if (!toolOptions().NoVerify && verifyModule(*Composite, &errs())) {
+     errs() << argv[0] << ": ";
+     WithColor::error() << "linked module is broken!\n";
+     return 1;
+   }
+ 
+-  if (Verbose)
++  if (toolOptions().Verbose)
+     errs() << "Writing bitcode...\n";
+-  if (OutputAssembly) {
++  if (toolOptions().OutputAssembly) {
+     Composite->print(Out.os(), nullptr, /* ShouldPreserveUseListOrder */ false);
+-  } else if (Force || !CheckBitcodeOutputToConsole(Out.os())) {
++  } else if (toolOptions().Force || !CheckBitcodeOutputToConsole(Out.os())) {
+     WriteBitcodeToFile(*Composite, Out.os(),
+                        /* ShouldPreserveUseListOrder */ true);
+   }

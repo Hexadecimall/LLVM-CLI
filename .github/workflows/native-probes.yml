@@ -99,8 +99,13 @@ jobs:
                       ir = Path('probe.ll')
                       ir.write_text('define i32 @answer() { ret i32 42 }\n')
                       invoke(['as', str(ir), '-o', 'probe.bc'])
-                      invoke(['llvm-link', 'probe.bc', '-o', 'linked.bc'])
-                      assert 'ret i32 42' in invoke(['dis', 'linked.bc', '-o', '-'])
+                      second_ir = Path('probe-second.ll')
+                      second_ir.write_text('define i32 @second() { ret i32 7 }\n')
+                      invoke(['llvm-as', str(second_ir), '-o', 'probe-second.bc'])
+                      invoke(['llvm-link', 'probe.bc', 'probe-second.bc', '-o', 'linked.bc'])
+                      linked = invoke(['dis', 'linked.bc', '-o', '-'])
+                      assert 'ret i32 42' in linked and 'ret i32 7' in linked
+                      assert linked == invoke(['llvm-dis', 'linked.bc', '-o', '-'])
                   if 'FileCheck' in available:
                       checks = Path('checks.txt')
                       checks.write_text('CHECK: embedded check\n')
@@ -111,6 +116,14 @@ jobs:
                       unformatted = Path('unformatted.cpp')
                       unformatted.write_text('int    value = 42;\n')
                       assert invoke(['clang-format', str(unformatted)]).strip() == 'int value = 42;'
+                  if 'clangd' in available or 'clang-tidy' in available:
+                      analysis = Path('analysis.cpp')
+                      analysis.write_text('int main() { return 0; }\n')
+                      if 'clangd' in available:
+                          invoke(['clangd', '--check=' + str(analysis)])
+                      if 'clang-tidy' in available:
+                          invoke(['clang-tidy', str(analysis), '-checks=-*,readability-identifier-naming',
+                                  '--', '-xc++'])
                   if 'bzip2' in available:
                       import bz2
                       assert 'bzip2' in invoke(['licenses', 'bzip2'])
@@ -160,20 +173,20 @@ jobs:
                       assembly = Path('probe.s')
                       assembly.write_text('.text\n.globl _start\n_start:\n'
                                           '  mov x0, #42\n  mov x8, #93\n  svc #0\n')
-                      invoke(['asm', '--input-target', 'aarch64-linux-musl', '--optimize', 'max',
+                      invoke(['asm', '-input-target', 'aarch64-linux-musl', '-Omax',
                               '-compile-target', target, str(assembly), '-o', str(output)])
                       result = subprocess.run([str(output)], env=environment, timeout=30)
                       assert result.returncode == 42
                       assembly.write_text('  AREA |.text|, CODE, ARM64\n'
                                           '  IMPORT |ExitProcess|\n  ENTRY\n'
                                           '  MOV w0, #42\n  BL |ExitProcess|\n  END\n')
-                      invoke(['asm', '--input-target', 'aarch64-windows-msvc', '--syntax', 'armasm',
+                      invoke(['asm', '-input-target', 'aarch64-windows-msvc', '-masm=armasm',
                               '-compile-target', target, str(assembly), '-o', str(output)])
                       assert subprocess.run([str(output)], env=environment, timeout=30).returncode == 42
                       assembly.write_text('EXTERN ExitProcess:PROC\n.code\n'
                                           'start PROC\n  sub rsp, 40\n  mov ecx, 42\n'
                                           '  call ExitProcess\nstart ENDP\nEND start\n')
-                      invoke(['asm', '--input-target', 'x86_64-windows-msvc', '--syntax', 'masm',
+                      invoke(['asm', '-input-target', 'x86_64-windows-msvc', '-masm=masm',
                               '-compile-target', other_target, str(assembly), '-o', str(other_output)])
                       assert other_output.read_bytes().startswith(other_magic)
                   continue
@@ -218,7 +231,7 @@ jobs:
           binary = location / ('llvm.exe' if windows else 'llvm')
           assert subprocess.check_output([str(binary), '--version'], text=True, timeout=30).startswith('LLVM-CLI ')
           help_text = subprocess.check_output([str(binary), 'help', 'asm'], text=True, timeout=30)
-          assert '--input-target <arch-os[-abi]>' in help_text
+          assert 'input-target <arch-os[-abi]>' in help_text
           assert '-compile-target <arch-os[-abi]>' in help_text
           repeated = subprocess.check_output(command, input=script, env=environment, text=True, timeout=60)
           assert 'already installed' in repeated

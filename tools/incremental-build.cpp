@@ -119,12 +119,12 @@ bool usesCxx(const fs::path &path) {
 void printUsage() {
   std::cout <<
       "Usage: llvm build [options] <source.c|source.cpp|source.s>...\n"
-      "  --target TARGET     Cross target, such as x86_64-linux-musl\n"
-      "  --output PATH       Linked executable (default: a.out)\n"
-      "  --build-dir PATH    Durable objects (default: .llvm-cli-build)\n"
-      "  --release           Compile with -O3 -flto=thin\n"
-      "  --cflag FLAG        Extra compiler flag; repeat as needed\n"
-      "  --ldflag FLAG       Extra linker flag; repeat as needed\n";
+      "  -target TARGET     Cross target, such as x86_64-linux-musl\n"
+      "  -o PATH            Linked executable (default: a.out)\n"
+      "  -build-dir PATH    Durable objects (default: .llvm-cli-build)\n"
+      "  -release           Compile with -O3 -flto=thin\n"
+      "  -cflag FLAG        Extra compiler flag. Repeat as needed.\n"
+      "  -ldflag FLAG       Extra linker flag. Repeat as needed.\n";
 }
 
 } // namespace
@@ -143,19 +143,19 @@ int runIncrementalBuild(int argc, char **argv, int firstArgument,
   std::set<fs::path> seenSources;
   for (int index = firstArgument; index < argc; ++index) {
     const std::string_view option(argv[index]);
-    if (option == "--help" || option == "-h") {
+    if (option == "-help" || option == "--help" || option == "-h") {
       printUsage();
       return 0;
     }
-    if (option == "--release") {
+    if (option == "-release" || option == "--release") {
       release = true;
       continue;
     }
     const std::size_t equal = option.find('=');
-    const std::string_view name = option.substr(0, equal);
-    if (name == "--target" || name == "--output" ||
-        name == "--build-dir" || name == "--cflag" ||
-        name == "--ldflag") {
+    auto name = option.substr(0, equal);
+    if (name.starts_with("--")) name.remove_prefix(1);
+    if (name == "-target" || name == "-o" || name == "-output" ||
+        name == "-build-dir" || name == "-cflag" || name == "-ldflag") {
       if (equal == std::string_view::npos && index + 1 >= argc) {
         std::cerr << "LLVM build: missing value for " << name << '\n';
         return 2;
@@ -166,10 +166,10 @@ int runIncrementalBuild(int argc, char **argv, int firstArgument,
         std::cerr << "LLVM build: empty value for " << name << '\n';
         return 2;
       }
-      if (name == "--target") target = value;
-      else if (name == "--output") output = value;
-      else if (name == "--build-dir") buildDirectory = value;
-      else if (name == "--cflag") compilerFlags.push_back(value);
+      if (name == "-target") target = value;
+      else if (name == "-o" || name == "-output") output = value;
+      else if (name == "-build-dir") buildDirectory = value;
+      else if (name == "-cflag") compilerFlags.push_back(value);
       else linkerFlags.push_back(value);
       continue;
     }
@@ -438,22 +438,22 @@ int runIncrementalClang(int argc, char **argv, int firstArgument,
     }
     return 0;
   }
-  std::vector<std::string> translated{"llvm", "build", "--build-dir",
+  std::vector<std::string> translated{"llvm", "build", "-build-dir",
                                       buildDirectory.string()};
   if (!target.empty()) {
-    translated.emplace_back("--target");
+    translated.emplace_back("-target");
     translated.emplace_back(target);
   }
   if (!output.empty()) {
-    translated.emplace_back("--output");
+    translated.emplace_back("-o");
     translated.emplace_back(output.string());
   }
   for (const std::string &flag : compilerFlags) {
-    translated.emplace_back("--cflag");
+    translated.emplace_back("-cflag");
     translated.push_back(flag);
   }
   for (const std::string &flag : linkerFlags) {
-    translated.emplace_back("--ldflag");
+    translated.emplace_back("-ldflag");
     translated.push_back(flag);
   }
   translated.insert(translated.end(), sources.begin(), sources.end());

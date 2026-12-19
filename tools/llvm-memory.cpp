@@ -1424,23 +1424,26 @@ void printAssemblerHelp() {
       << CompileTargetHelp <<
       "  -o FILE              Write an executable, or an object for .o/.obj\n"
       "  -c                   Assemble without linking\n"
-      "  --link               Link an executable regardless of its suffix\n"
-      "  --entry SYMBOL       Select the link entry point\n"
-      "  --input-target <arch-os[-abi]>  Select the source assembly's CPU and OS ABI.\n"
+      "  -link               Link an executable regardless of its suffix\n"
+      "  -e SYMBOL           Select the link entry point for raw assembly\n"
+      "  -input-target <arch-os[-abi]>  Select the source assembly's CPU and OS ABI.\n"
       "      For example: x86_64-linux-gnu, arm64-macos, aarch64-windows-msvc.\n"
       "      Supported source CPUs are x86-64 and ARM64 on Linux, macOS, or Windows.\n"
-      "  --source-entry LABEL  Start translation at an explicit source label\n"
-      "  --syntax DIALECT      Select auto, intel, att, masm, unified, or armasm\n"
-      "  --define NAME=VALUE   Define an assembly constant for translation\n"
-      "  --emit TYPE           Write executable, object, assembly, or llvm-ir output\n"
+      "  -fasm-entry=LABEL    Start translation at an explicit source label\n"
+      "  -masm=DIALECT       Read auto, intel, att, masm, unified, or armasm syntax\n"
+      "  -defsym=NAME=VALUE   Define an assembly constant for translation\n"
+      "  -S                  Emit assembly text\n"
+      "  -emit-llvm          Emit bitcode from translated assembly, or LLVM IR with -S\n"
       "  -O0..-O3, -Os, -Oz    Optimize translated code (default -O2)\n"
-      "  --optimize LEVEL     Set 0, 1, 2, 3, s, z, or max (-O3 and full LTO for links)\n"
-      "  --lto[=thin|full|off] Override link-time optimization for translation\n"
-      "  --cpu NAME           Select the target CPU\n"
-      "  --linker-arg ARG     Forward one argument to the embedded linker\n"
+      "  -Omax                 Use -O3 and full LTO for linked translations\n"
+      "  -flto[=thin|full]   Enable link-time optimization for translation\n"
+      "  -fno-lto            Disable link-time optimization\n"
+      "  -march=ARCH         Select the output architecture or x86 CPU\n"
+      "  -mcpu=CPU           Select the output CPU on targets such as ARM64\n"
+      "  -Xlinker ARG        Forward one argument to the embedded linker\n"
       "  -g                   Include source-level debug information\n"
       "  -                    Read assembly from standard input\n"
-      "Driver options include -g, -march, -mcpu, -mabi, -shared, -static, -nostdlib, -I, -L, -l, and -Wl,.\n";
+      "Other driver options include -mabi, -shared, -static, -nostdlib, -I, -L, -l, and -Wl,.\n";
 }
 
 class AssemblerInput {
@@ -1477,7 +1480,7 @@ public:
 };
 
 int runAssembler(int argc, char **argv, int first, const CompileTarget *target) {
-  if (first == argc || hasArgument(argc, argv, first, "--help") ||
+  if (first == argc || hasMCOption(argc, argv, first, "help") ||
       hasArgument(argc, argv, first, "-h")) {
     printAssemblerHelp();
     return 0;
@@ -1486,7 +1489,7 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
 #ifdef _WIN32
   if (mc != "llvm") mc.clear();
 #endif
-  if (hasArgument(argc, argv, first, "--help-mc")) {
+  if (hasMCOption(argc, argv, first, "help-mc")) {
     if (mc.empty()) {
       std::cerr << "LLVM: asm: LLVM MC is unavailable on this host\n";
       return 1;
@@ -1498,6 +1501,7 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
   std::vector<std::size_t> inputs;
   std::vector<std::string_view> defines;
   std::string_view output, inputTarget, entry, sourceEntry, fileType, cpu, syntax;
+  const bool translationRequested = hasMCOption(argc, argv, first, "input-target");
   bool explicitLink = false, objectOnly = false, endOptions = false;
   bool portable = false, llvmIR = false, optimized = false, requestedLTO = false;
   bool maximumOptimization = false, explicitLTO = false;
@@ -1508,18 +1512,22 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
       inputs.push_back(arguments.size());
     } else if (arg == "--") {
       endOptions = true;
-    } else if (arg == "--link" || arg == "-c" || arg == "-S") {
-      explicitLink |= arg == "--link";
+    } else if (arg == "-emit-llvm") {
+      llvmIR = true;
+      continue;
+    } else if (arg == "-link" || arg == "--link" || arg == "-c" || arg == "-S") {
+      explicitLink |= arg == "-link" || arg == "--link";
       objectOnly |= arg == "-c";
       if (arg == "-S") fileType = "asm";
       continue;
     } else {
       const auto equal = arg.find('=');
-      const auto name = arg.substr(0, equal);
-      if (name == "--lto") {
+      auto name = arg.substr(0, equal);
+      if (name.starts_with("--")) name.remove_prefix(1);
+      if (name == "-lto") {
         const auto value = equal == std::string_view::npos ? "thin" : arg.substr(equal+1);
         if (value != "thin" && value != "full" && value != "off") {
-          std::cerr << "LLVM: asm: --lto expects thin, full, or off\n";
+          std::cerr << "LLVM: asm: -lto expects thin, full, or off\n";
           return 2;
         }
         arguments.emplace_back(value == "off" ? "-fno-lto" : "-flto=" + std::string(value));
@@ -1527,56 +1535,58 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
         requestedLTO = value != "off";
         continue;
       }
-      if (name == "--input-target" || name == "--entry" || name == "--filetype" ||
-          name == "-filetype" || name == "-o" || name == "--output" || name == "--source-entry" ||
-          name == "--syntax" || name == "--emit" || name == "--cpu" || name == "--optimize" ||
-          name == "--linker-arg" || name == "--define") {
+      if (name == "-input-target" || name == "-entry" || name == "-e" ||
+          name == "-filetype" || name == "-o" || name == "-output" ||
+          name == "-source-entry" || name == "-fasm-entry" ||
+          (translationRequested && (name == "-masm" || name == "-defsym")) ||
+          name == "-syntax" || name == "-emit" || name == "-cpu" || name == "-optimize" ||
+          name == "-linker-arg" || name == "-define") {
         const std::string_view value = equal == std::string_view::npos
             ? (index + 1 < argc ? argv[++index] : "") : arg.substr(equal + 1);
         if (value.empty()) {
           std::cerr << "LLVM: asm: " << name << " requires a value\n";
           return 2;
         }
-        if (name == "--input-target") {
+        if (name == "-input-target") {
           if (portable) {
-            std::cerr << "LLVM: asm: --input-target may be specified only once\n";
+            std::cerr << "LLVM: asm: -input-target may be specified only once\n";
             return 2;
           }
           portable = true;
           inputTarget = value;
-        } else if (name == "--entry") {
+        } else if (name == "-entry" || name == "-e") {
           entry = value;
-        } else if (name == "--source-entry") {
+        } else if (name == "-source-entry" || name == "-fasm-entry") {
           sourceEntry = value;
-        } else if (name == "--syntax") {
+        } else if (name == "-syntax" || name == "-masm") {
           syntax = value;
-        } else if (name == "--cpu") {
+        } else if (name == "-cpu") {
           cpu = value;
-        } else if (name == "--define") {
+        } else if (name == "-define" || name == "-defsym") {
           defines.push_back(value);
-        } else if (name == "--optimize") {
+        } else if (name == "-optimize") {
           if (value != "0" && value != "1" && value != "2" && value != "3" &&
               value != "s" && value != "z" && value != "max") {
-            std::cerr << "LLVM: asm: --optimize expects 0, 1, 2, 3, s, z, or max\n";
+            std::cerr << "LLVM: asm: legacy -optimize expects 0, 1, 2, 3, s, z, or max\n";
             return 2;
           }
           optimized = true;
           maximumOptimization = value == "max";
           arguments.emplace_back("-O" + std::string(value == "max" ? "3" : value));
-        } else if (name == "--linker-arg") {
+        } else if (name == "-linker-arg") {
           arguments.emplace_back("-Xlinker");
           arguments.emplace_back(value);
-        } else if (name == "--emit") {
+        } else if (name == "-emit") {
           if (value == "executable") explicitLink = true;
           else if (value == "object") objectOnly = true;
           else if (value == "assembly" || value == "llvm-ir") {
             fileType = "asm";
             llvmIR = value == "llvm-ir";
           } else {
-            std::cerr << "LLVM: asm: --emit expects executable, object, assembly, or llvm-ir\n";
+            std::cerr << "LLVM: asm: -emit expects executable, object, assembly, or llvm-ir\n";
             return 2;
           }
-        } else if (name == "-o" || name == "--output") {
+        } else if (name == "-o" || name == "-output") {
           output = value;
           arguments.emplace_back("-o");
           arguments.emplace_back(value);
@@ -1589,8 +1599,10 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
                                              "-Og", "-Os", "-Oz", "-Ofast", "-Omax"};
       if (std::ranges::find(optimizationFlags, arg) != optimizationFlags.end())
         maximumOptimization = arg == "-Omax";
-      if (arg == "-flto" || arg.starts_with("-flto=") || arg == "-fno-lto")
+      if (arg == "-flto" || arg.starts_with("-flto=") || arg == "-fno-lto") {
         explicitLTO = true;
+        requestedLTO = arg != "-fno-lto";
+      }
       if (arg.starts_with("-g")) debugLines = arg != "-g0";
       constexpr std::array optionsWithValue{"-I", "-D", "-U", "-B", "-L", "-l", "-x",
           "-isysroot", "--sysroot", "--target", "-target", "-Xclang", "-Xlinker",
@@ -1607,12 +1619,16 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
     arguments.emplace_back(arg);
   }
   if (!portable && (!sourceEntry.empty() || !syntax.empty() || !defines.empty() || llvmIR)) {
-    std::cerr << "LLVM: asm: --source-entry, --syntax, --define, and LLVM IR output require --input-target\n";
+    std::cerr << "LLVM: asm: translation options and -emit-llvm require -input-target\n";
     return 2;
   }
   if (portable && !entry.empty()) {
-    std::cerr << "LLVM: asm: use --source-entry " << entry
-              << " to select a label in the source assembly when using --input-target\n";
+    std::cerr << "LLVM: asm: use -fasm-entry=" << entry
+              << " to select a label in the source assembly when using -input-target\n";
+    return 2;
+  }
+  if (!portable && maximumOptimization) {
+    std::cerr << "LLVM: asm: -Omax requires assembly translation with -input-target\n";
     return 2;
   }
   const bool mcAction = hasMCOption(argc, argv, first, "show-encoding") ||
@@ -1621,14 +1637,14 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
       hasMCOption(argc, argv, first, "show-inst") || hasMCOption(argc, argv, first, "show-inst-operands") ||
       hasMCOption(argc, argv, first, "version");
   objectOnly |= hasMCOption(argc, argv, first, "assemble");
-  if (explicitLink && (objectOnly || !fileType.empty() || mcAction)) {
-    std::cerr << "LLVM: asm: --link cannot be combined with an assembler output mode\n";
+  if (explicitLink && (objectOnly || llvmIR || !fileType.empty() || mcAction)) {
+    std::cerr << "LLVM: asm: -link cannot be combined with an assembler output mode\n";
     return 2;
   }
-  const bool assemblyOnly = objectOnly || !fileType.empty() || mcAction ||
+  const bool assemblyOnly = objectOnly || llvmIR || !fileType.empty() || mcAction ||
       (!explicitLink && (output == "-" || output.ends_with(".o") || output.ends_with(".obj")));
   if (assemblyOnly && !entry.empty()) {
-    std::cerr << "LLVM: asm: --entry requires executable linking\n";
+    std::cerr << "LLVM: asm: -e requires executable linking\n";
     return 2;
   }
   const bool preprocessed = std::ranges::any_of(inputs, [&](std::size_t index) {
@@ -1641,7 +1657,7 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
   }
   const bool useMC = !mc.empty() && !portable && assemblyOnly && (!preprocessed || requiresMC);
   if (useMC && (optimized || requestedLTO)) {
-    std::cerr << "LLVM: asm: optimization and LTO for assembler outputs require --input-target\n";
+    std::cerr << "LLVM: asm: optimization and LTO for assembler outputs require -input-target\n";
     return 2;
   }
   std::vector<std::string> options;
@@ -1649,9 +1665,9 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
   if (useMC) {
     if (!cpu.empty()) options.emplace_back("--mcpu=" + std::string(cpu));
     if (!fileType.empty())
-      options.emplace_back("--filetype=" + std::string(fileType));
+      options.emplace_back("-filetype=" + std::string(fileType));
     else if (!mcAction)
-      options.emplace_back("--filetype=obj");
+      options.emplace_back("-filetype=obj");
   } else {
     if (hasArgument(argc, argv, first, "-fno-integrated-as") ||
         hasArgument(argc, argv, first, "-no-integrated-as") ||
@@ -1689,7 +1705,7 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
       if (!parseCompileTarget(inputTarget, sourceTarget) ||
           (sourceTarget.Arch != "x86_64" && sourceTarget.Arch != "aarch64") ||
           (sourceTarget.Os != "linux" && sourceTarget.Os != "macos" && sourceTarget.Os != "windows")) {
-        std::cerr << "LLVM: asm: use --input-target <arch-os[-abi]> for x86-64 or ARM64 "
+        std::cerr << "LLVM: asm: use -input-target <arch-os[-abi]> for x86-64 or ARM64 "
                      "Linux, macOS, or Windows source (for example, aarch64-windows-msvc)\n";
         return 2;
       }
@@ -1723,7 +1739,7 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
       else if (syntax == "unified") dialect = AssemblySyntax::Unified;
       else if (syntax == "armasm") dialect = AssemblySyntax::ARMASM;
       else if (!syntax.empty() && syntax != "auto") {
-        std::cerr << "LLVM: asm: --syntax expects auto, intel, att, masm, unified, or armasm\n";
+        std::cerr << "LLVM: asm: -masm expects auto, intel, att, masm, unified, or armasm\n";
         return 2;
       }
       if ((isa == AssemblyISA::AArch64 && (dialect == AssemblySyntax::Intel || dialect == AssemblySyntax::ATT ||
@@ -1798,6 +1814,13 @@ int runScript(const std::string &name, int argc, char **argv,
   const Entry *entry = findEntry("scripts/" + name);
   if (!entry)
     return 127;
+  if (name == "update" && (hasMCOption(argc, argv, firstArgument, "help") ||
+                           hasArgument(argc, argv, firstArgument, "-h"))) {
+    std::cout << "Usage: llvm update [-check] [-version TAG]\n"
+                 "  -check        Check for an update without installing it\n"
+                 "  -version TAG  Select a release (default: latest)\n";
+    return 0;
+  }
   std::string script = embeddedText(entry->Path);
   const std::size_t firstLineEnd = script.find('\n');
   const std::string_view firstLine(script.data(),
@@ -1821,8 +1844,14 @@ int runScript(const std::string &name, int argc, char **argv,
       storage.emplace_back("--current-version");
       storage.emplace_back(LLVM_CLI_VERSION);
     }
-    for (int index = firstArgument; index < argc; ++index)
-      storage.emplace_back(argv[index]);
+    for (int index = firstArgument; index < argc; ++index) {
+      const std::string_view argument(argv[index]);
+      if (name == "update" && (argument == "-check" || argument == "-version" ||
+                               argument.starts_with("-version=")))
+        storage.emplace_back("-" + std::string(argument));
+      else
+        storage.emplace_back(argument);
+    }
     std::vector<char *> arguments;
     arguments.reserve(storage.size() + 1);
     for (std::string &argument : storage)
@@ -1940,7 +1969,7 @@ void printLinkerHelp() {
       "Usage: llvm lld [linker arguments and input objects]\n"
       "       llvm ld  [linker arguments and input objects]\n"
       "Input objects select ELF, Mach-O, COFF, or WebAssembly.\n"
-      "Select a linker with --target <target> or -flavor <gnu|darwin|link|wasm>.\n"
+      "Select a linker with -target <target> or -flavor <gnu|darwin|link|wasm>.\n"
       "Direct names: ld.lld, ld64.lld, lld-link, wasm-ld.\n";
 }
 
@@ -2003,17 +2032,17 @@ void printHelp() {
       "  llvm compile-targets          Show target and linking support\n"
       "  llvm compile-targets ghidra   Show Ghidra processor mappings\n\n"
       "Assembly and linking:\n"
-      "  llvm asm --input-target <arch-os[-abi]> -compile-target <arch-os[-abi]> FILE\n"
-      "    --input-target selects the source ABI, for example x86_64-linux-gnu.\n"
+      "  llvm asm -input-target <arch-os[-abi]> -compile-target <arch-os[-abi]> FILE\n"
+      "    -input-target selects the source ABI, for example x86_64-linux-gnu.\n"
       "    -compile-target selects the output, for example arm64-macos.\n"
-      "    --source-entry LABEL selects a label in the translated source.\n"
-      "    --optimize max uses -O3 and full LTO when linking a translation.\n"
+      "    -fasm-entry=LABEL selects a label in the translated source.\n"
+      "    -Omax uses -O3 and full LTO when linking a translation.\n"
       "    Use llvm help asm for syntax, output, and LTO options.\n"
-      "  llvm lld --target <arch-os[-abi]> [linker arguments]\n\n"
+      "  llvm lld -target <arch-os[-abi]> [linker arguments]\n\n"
       "Starting commands:\n"
       "  help [tool]                   Show usage and LLVM-CLI options\n"
       "  version                       Show LLVM-CLI and LLVM versions\n"
-      "  update [--check]              Install a verified GitHub release\n"
+      "  update [-check]              Install a verified GitHub release\n"
       "  list [filter]                 List or search embedded commands\n"
       "  info <tool>                   Describe how a command is provided\n"
       "  extras [tool]                 Show LLVM-CLI tools and added flags\n"
@@ -2034,7 +2063,7 @@ void printHelp() {
       "  symbols  -> llvm-nm           archive  -> llvm-ar\n\n"
       "Examples:\n"
       "  llvm cc hello.c -o hello\n"
-      "  llvm build --output hello hello.c\n"
+      "  llvm build -o hello hello.c\n"
       "  llvm c++ app.cpp -std=c++23 -o app\n"
       "  llvm fortran simulation.f90 -o simulation\n"
       "  llvm debug ./hello\n"
@@ -2129,8 +2158,8 @@ bool printToolInfo(std::string requested) {
   }
   if (requested == "build") {
     std::cout << "build\n  kind: incremental in-binary build command\n"
-                 "  syntax: llvm build --output APP [--target TARGET] SOURCE...\n"
-                 "  help: llvm build --help\n";
+                 "  syntax: llvm build -o APP [-target TARGET] SOURCE...\n"
+                 "  help: llvm build -help\n";
     return true;
   }
   if (requested == "ld" || requested == "lld") {
@@ -2138,7 +2167,7 @@ bool printToolInfo(std::string requested) {
               << "\n  kind: in-process LLD cross-linker dispatcher"
                  "\n  formats: ELF, Mach-O, COFF, WebAssembly"
                  "\n  override: llvm " << requested
-              << " --target <target> [arguments]\n";
+              << " -target <target> [arguments]\n";
     return true;
   }
   const std::string shortcut = shortcutTarget(requested);
@@ -2202,7 +2231,7 @@ bool printExtras(std::string requested = {}) {
         "  llvm info <tool>            Show a tool's embedded implementation\n"
         "  llvm compile-targets        Show cross-target runtime coverage\n"
         "  llvm doctor                 Check the packed payload\n\n"
-        "  llvm update [--check]       Install or check a verified GitHub release\n"
+        "  llvm update [-check]       Install or check a verified GitHub release\n"
         "  llvm build                  Incremental C/C++ project build\n\n"
         "Added flag (compiler commands):\n"
         "  llvm <compiler> -compile-target <arch-os-abi> [arguments]\n"
@@ -2220,8 +2249,8 @@ bool printExtras(std::string requested = {}) {
     return false;
   if (requested == "build") {
     std::cout << "build\n  syntax: llvm build [options] SOURCE...\n"
-                 "  flags: --target, --output, --build-dir, --release, "
-                 "--cflag, --ldflag\n";
+                 "  flags: -target, -o, -build-dir, -release, "
+                 "-cflag, -ldflag\n";
     return true;
   }
   if (requested == "asm") {
@@ -2667,11 +2696,11 @@ int main(int argc, char **argv) {
   const bool namedDispatcher = invokedAs == "LLVM" || invokedAs == "llvm";
   if (namedDispatcher && argc <= 2) {
     const std::string_view command = argc == 2 ? argv[1] : "help";
-    if (command == "help" || command == "--help" || command == "-h") {
+    if (command == "help" || command == "-help" || command == "--help" || command == "-h") {
       printHelp();
       return 0;
     }
-    if (command == "version" || command == "--version" || command == "-V") {
+    if (command == "version" || command == "-version" || command == "--version" || command == "-V") {
       printVersion();
       return 0;
     }
@@ -2834,19 +2863,21 @@ int main(int argc, char **argv) {
       return 0;
     }
     const std::string_view command(argv[1]);
-    if (command == "--help" || command == "-h" || command == "help") {
+    if (command == "-help" || command == "--help" || command == "-h" || command == "help") {
       if (argc >= 3) {
         if (!printExtras(argv[2]) && !printToolInfo(argv[2])) {
           std::cerr << "LLVM: unknown tool '" << argv[2] << "'\n";
           return 1;
         }
-        std::cout << "  help: llvm " << argv[2] << " --help\n";
+        const std::string_view tool = argv[2];
+        const bool custom = tool == "asm" || tool == "build" || tool == "ld" || tool == "lld";
+        std::cout << "  help: llvm " << tool << (custom ? " -help\n" : " --help\n");
       } else {
         printHelp();
       }
       return 0;
     }
-    if (command == "--version" || command == "-V" || command == "version") {
+    if (command == "-version" || command == "--version" || command == "-V" || command == "version") {
       printVersion();
       return 0;
     }
@@ -2946,10 +2977,8 @@ int main(int argc, char **argv) {
   if (requested == "ld" || requested == "lld") {
     LinkFlavor flavor = LinkFlavor::Unknown;
     LinkFlavor targetFlavor = LinkFlavor::Unknown;
-    if (hasArgument(argc, argv, firstArgument, "-flavor") ||
-        hasArgumentPrefix(argc, argv, firstArgument, "-flavor=") ||
-        hasArgument(argc, argv, firstArgument, "--target") ||
-        hasArgumentPrefix(argc, argv, firstArgument, "--target=")) {
+    if (hasMCOption(argc, argv, firstArgument, "flavor") ||
+        hasMCOption(argc, argv, firstArgument, "target")) {
       for (int index = firstArgument; index < argc; ++index) {
         const std::string_view argument(argv[index]);
         if (argument == "--") {
@@ -2957,8 +2986,9 @@ int main(int argc, char **argv) {
           break;
         }
         const auto equal = argument.find('=');
-        const auto option = argument.substr(0,equal);
-        if (option != "-flavor" && option != "--target") {
+        auto option = argument.substr(0,equal);
+        if (option.starts_with("--")) option.remove_prefix(1);
+        if (option != "-flavor" && option != "-target") {
           linkerArguments.push_back(argv[index]);
           continue;
         }
@@ -2979,7 +3009,7 @@ int main(int argc, char **argv) {
         } else {
           CompileTarget target;
           if (!parseCompileTarget(value,target) || target.Ghidra) {
-            std::cerr << "LLVM: expected --target <arch-os-abi> or an LLVM triple\n";
+            std::cerr << "LLVM: expected -target <arch-os[-abi]> or an LLVM triple\n";
             return 2;
           }
           selection = targetLinkFlavor(target);
@@ -2987,7 +3017,7 @@ int main(int argc, char **argv) {
       }
       flavor = mergeLinkFlavor(flavor,targetFlavor);
       if (flavor == LinkFlavor::Conflict) {
-        std::cerr << "LLVM: --target and -flavor select different linker formats\n";
+        std::cerr << "LLVM: -target and -flavor select different linker formats\n";
         return 2;
       }
       argc = static_cast<int>(linkerArguments.size());
@@ -3093,7 +3123,7 @@ int main(int argc, char **argv) {
            requested.find(name) != std::string::npos) && shown++ < 6)
         std::cerr << "  " << name << '\n';
     }
-    std::cerr << "Try 'llvm list " << requested << "' or 'llvm --help'.\n";
+    std::cerr << "Try 'llvm list " << requested << "' or 'llvm -help'.\n";
     return 1;
   }
 }

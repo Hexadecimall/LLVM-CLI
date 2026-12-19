@@ -28,6 +28,11 @@
 extern "C" int LLVM_bzip2_main(int argc, char **argv);
 extern "C" int LLVM_bzip2recover_main(int argc, char **argv);
 #endif
+#ifdef LLVM_CLI_EMBED_BITCODE_COMMANDS
+int LLVM_cli_as_main(int argc, char **argv);
+int LLVM_cli_dis_main(int argc, char **argv);
+int LLVM_cli_link_main(int argc, char **argv);
+#endif
 
 namespace {
 
@@ -526,6 +531,9 @@ std::span<const std::string_view> nativeWrapperNames() {
 #ifdef LLVM_CLI_EMBED_BZIP_COMMANDS
       "bzip2", "bzip2recover", "bunzip2", "bzcat",
 #endif
+#ifdef LLVM_CLI_EMBED_BITCODE_COMMANDS
+      "as", "llvm-as", "dis", "llvm-dis", "llvm-link",
+#endif
   };
   return names;
 }
@@ -536,6 +544,20 @@ bool isNativeWrapper(const std::string &name) {
 
 int runNativeWrapper(const std::string &name, int argc, char **argv,
                      int firstArgument) {
+#ifdef LLVM_CLI_EMBED_BITCODE_COMMANDS
+  const bool assembler = name == "as" || name == "llvm-as";
+  const bool disassembler = name == "dis" || name == "llvm-dis";
+  if (assembler || disassembler || name == "llvm-link") {
+    // The upstream parser keeps these tools' options in separate subcommands.
+    std::string command = assembler ? "as" : disassembler ? "dis" : "llvm-link";
+    std::string program = "/__llvm/bin/" + (assembler || disassembler ? "llvm-" + command : command);
+    std::vector<char *> arguments{program.data(), command.data()};
+    arguments.insert(arguments.end(), argv + firstArgument, argv + argc);
+    arguments.push_back(nullptr);
+    const auto entry = assembler ? LLVM_cli_as_main : disassembler ? LLVM_cli_dis_main : LLVM_cli_link_main;
+    return entry(static_cast<int>(arguments.size() - 1), arguments.data());
+  }
+#endif
 #ifdef LLVM_CLI_EMBED_BZIP_COMMANDS
   if (name == "bzip2" || name == "bzip2recover" || name == "bunzip2" || name == "bzcat") {
     std::string program = name;

@@ -151,6 +151,28 @@ def compiler_commands(build, compiler):
     return flags, link
 
 
+def windows_bitcode_objects(volume, build, output, compiler, flags, run):
+    source = volume / "source"
+    staged = output / "bitcode-tools"
+    objects = []
+    tools = ("as", "dis", "link")
+    for name in tools:
+        relative = Path(f"llvm/tools/llvm-{name}/llvm-{name}.cpp")
+        target = staged / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / relative, target)
+    patch = PROJECT / "patches/llvm-windows-bitcode-tools.patch"
+    run(["patch", "--batch", "--forward", "-p1", "-i", patch], cwd=staged)
+    for name in tools:
+        obj = output / f"llvm-{name}.o"
+        run([compiler, "c++", *flags, "-std=c++23", "-nostdinc++", "-DNDEBUG",
+             "-I" + str(source / "llvm/include"), "-I" + str(build / "include"),
+             f"-Dmain=LLVM_cli_{name}_main", "-c",
+             staged / f"llvm/tools/llvm-{name}/llvm-{name}.cpp", "-o", obj])
+        objects.append(str(obj))
+    return objects
+
+
 def link_cli(volume, platform, compiler, prepare_only, refresh_pack=False):
     host = volume / "hosts" / (platform + "-x86_64")
     build = host / "build"
@@ -176,6 +198,8 @@ def link_cli(volume, platform, compiler, prepare_only, refresh_pack=False):
         objects = []
         c_flags = flags + ["-O3", "-flto=thin", "-DZSTD_DISABLE_ASM=1",
                            "-I" + str(compression), "-I" + str(bzip)]
+        if platform == "windows":
+            objects.extend(windows_bitcode_objects(volume, build, output, compiler, c_flags, run))
         for name in ("bzip2", "bzip2recover"):
             obj = output / (name + ".o")
             source = bzip / (name + ".c")
@@ -199,6 +223,8 @@ def link_cli(volume, platform, compiler, prepare_only, refresh_pack=False):
             cpp_flags = ["-nostdinc++", "-std=c++23", "-fvisibility=hidden"] if cpp else []
             if path.name == "native-wrappers.cpp":
                 cpp_flags.append("-DLLVM_CLI_EMBED_BZIP_COMMANDS")
+                if platform == "windows":
+                    cpp_flags.append("-DLLVM_CLI_EMBED_BITCODE_COMMANDS")
             run([compiler, "c++" if cpp else "cc", *c_flags, *cpp_flags, "-c", path, "-o", obj])
             objects.append(str(obj))
         if prepare_only:

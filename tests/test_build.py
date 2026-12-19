@@ -27,18 +27,24 @@ class IncrementalBuildTests(unittest.TestCase):
                 self.assertIn("-compile-target <arch-os[-abi]>", help_text)
                 self.assertIn("x86_64-linux-musl", help_text)
                 if tool == "asm":
-                    self.assertIn("--input-target <arch-os[-abi]>", help_text)
+                    self.assertIn("-input-target <arch-os[-abi]>", help_text)
                     self.assertIn("aarch64-windows-msvc", help_text)
         help_text = subprocess.check_output([BINARY, "nm", "--help"], text=True, timeout=30)
         self.assertNotIn("-compile-target", help_text)
         overview = subprocess.check_output([BINARY, "--help"], text=True, timeout=30)
-        self.assertIn("--input-target <arch-os[-abi]>", overview)
-        self.assertIn("--optimize max", overview)
+        self.assertIn("-input-target <arch-os[-abi]>", overview)
+        self.assertIn("-Omax", overview)
+        self.assertNotIn("--optimize", overview)
+        self.assertNotIn("--input-target", overview)
         clang = subprocess.check_output([BINARY, "help", "cc"], text=True, timeout=30)
         self.assertIn("-compile-target <arch-os[-abi]>", clang)
         self.assertIn("-incremental", clang)
         asm = subprocess.check_output([BINARY, "help", "asm"], text=True, timeout=30)
-        self.assertIn("--source-entry LABEL", asm)
+        for flag in ("-fasm-entry=LABEL", "-masm=DIALECT", "-defsym=NAME=VALUE",
+                     "-e SYMBOL", "-Xlinker ARG", "-emit-llvm", "-fno-lto"):
+            self.assertIn(flag, asm)
+        for old_flag in ("-source-entry", "-linker-arg", "-optimize", "-lto="):
+            self.assertNotIn(old_flag, asm)
 
     def test_assembler_targets_and_lld_flavor(self):
         cases = (
@@ -74,13 +80,13 @@ class IncrementalBuildTests(unittest.TestCase):
             target = "x86_64-linux-musl"
             direct = root / "direct"
             subprocess.run([BINARY, "asm", "-compile-target", target, "-nostdlib", "-static",
-                            "--entry", "_start", source, "-o", direct], check=True, timeout=30)
+                            "-e", "_start", source, "-o", direct], check=True, timeout=30)
             self.assertFalse(list(root.glob("*.o")))
             obj = root / "exit.o"
             subprocess.run([BINARY, "mc", "-compile-target", target, "--filetype=obj",
                             source, "-o", obj], check=True, timeout=30)
             linked = root / "linked"
-            subprocess.run([BINARY, "lld", "--target", target, "-e", "_start",
+            subprocess.run([BINARY, "lld", "-target", target, "-e", "_start",
                             obj, "-o", linked], check=True, timeout=30)
             for executable in (direct, linked):
                 with executable.open("rb") as image:
@@ -98,7 +104,7 @@ class IncrementalBuildTests(unittest.TestCase):
             arm_source.write_text(".text\n.globl start\nstart:\n  mov w0, #7\n  ret\n")
             arm_executable = root / "windows-arm.exe"
             subprocess.run([BINARY, "asm", "-compile-target", "arm64-windows-msvc", "-nostdlib",
-                            "--entry", "start", "--linker-arg", "/subsystem:console",
+                            "-e", "start", "-Xlinker", "/subsystem:console",
                             arm_source, "-o", arm_executable], check=True, timeout=30)
             pe = arm_executable.read_bytes()
             self.assertEqual(pe[:2], b"MZ")
@@ -256,8 +262,8 @@ written SPACE 4
                 with self.subTest(source_target=source_target):
                     source = root / (source_target + ".s")
                     source.write_text(program)
-                    command = [BINARY, "asm", "--input-target", source_target,
-                               "--syntax", syntax, "--define", "STARTING_VALUE=3", "--optimize", "max", source]
+                    command = [BINARY, "asm", "-input-target", source_target,
+                               f"-masm={syntax}", "-defsym=STARTING_VALUE=3", "-Omax", source]
                     for target, name, magic in (
                         ("arm64-macos", "program", b"\xcf\xfa\xed\xfe"),
                         ("x86_64-macos", "program-intel", b"\xcf\xfa\xed\xfe"),
@@ -276,29 +282,34 @@ written SPACE 4
                         self.assertEqual(subprocess.check_output([root / native_program], timeout=10),
                                          b"portable asm\n")
             result = root / "translated.ll"
-            emit_ir = [BINARY, "asm", "--input-target", "arm64-macos", "--source-entry", "_start",
-                       "--emit=llvm-ir", "--cpu=apple-m1", "-g", "-compile-target", "arm64-macos",
-                       root / "arm64-macos.s", "-o", result]
+            translate = [BINARY, "asm", "-input-target", "arm64-macos", "-fasm-entry=_start",
+                         "-mcpu=apple-m1", "-g", "-compile-target", "arm64-macos",
+                         root / "arm64-macos.s"]
+            emit_ir = [*translate, "-S", "-emit-llvm", "-o", result]
             subprocess.run([*emit_ir, "-O0"], check=True, timeout=40)
             self.assertIn("optnone", result.read_text())
-            subprocess.run([*emit_ir, "--optimize=max"], check=True, timeout=40)
+            subprocess.run([*emit_ir, "-Omax"], check=True, timeout=40)
             optimized = result.read_text()
             self.assertNotIn("optnone", optimized)
             self.assertIn("!DILocation", optimized)
+            bitcode = root / "translated.bc"
+            subprocess.run([*translate, "-c", "-emit-llvm", "-o", bitcode], check=True, timeout=40)
+            self.assertIn(bitcode.read_bytes()[:4], (b"BC\xc0\xde", b"\xde\xc0\x17\x0b"))
 
-            plan = [BINARY, "asm", "--input-target", "arm64-macos", "-compile-target", "arm64-macos",
+            plan = [BINARY, "asm", "-input-target", "arm64-macos", "-compile-target", "arm64-macos",
                     "-Omax", root / "arm64-macos.s", "-###"]
-            for options, full_lto in (([], True), (["--lto=off"], False), (["-c"], False),
+            for options, full_lto in (([], True), (["-fno-lto"], False), (["-flto=thin"], False),
+                                      (["-c"], False),
                                       (["-O3"], False)):
                 trace = subprocess.run([*plan, *options], capture_output=True, text=True,
                                        check=True, timeout=30).stderr
                 self.assertEqual("-flto=full" in trace, full_lto, trace)
 
-            wrong_entry = subprocess.run([BINARY, "asm", "--input-target", "arm64-macos",
-                                          "--entry", "_start", root / "arm64-macos.s", "-o", root / "bad"],
+            wrong_entry = subprocess.run([BINARY, "asm", "-input-target", "arm64-macos",
+                                          "-e", "_start", root / "arm64-macos.s", "-o", root / "bad"],
                                          capture_output=True, text=True, timeout=30)
             self.assertEqual(wrong_entry.returncode, 2)
-            self.assertIn("--source-entry _start", wrong_entry.stderr)
+            self.assertIn("-fasm-entry=_start", wrong_entry.stderr)
 
     @unittest.skipUnless(sys.platform == "darwin", "execute a native Darwin translation")
     def test_assembler_translates_linux_program_and_links_each_format(self):
@@ -363,13 +374,13 @@ twice:
                         self.assertEqual(image.read(len(magic)), magic)
             self.assertEqual(subprocess.check_output([root / "arm64-macos"], timeout=10), b"embedded asm\n")
             reverse = root / "reverse-macos"
-            subprocess.run([BINARY, "asm", "--input-target=x86_64-apple-macosx13.0",
+            subprocess.run([BINARY, "asm", "-input-target=x86_64-apple-macosx13.0",
                             "-compile-target", "arm64-macos", "-o", reverse, "-"],
                            input=".section __TEXT,__text\n.globl _start\n_start:\n"
                                  "movq $0x2000001, %rax\nmovl $23, %edi\nsyscall\n",
                            text=True, check=True, timeout=30)
             self.assertEqual(subprocess.run([reverse], timeout=10).returncode, 23)
-            error = subprocess.run([BINARY, "asm", "--input-target=x86_64-linux", "-"],
+            error = subprocess.run([BINARY, "asm", "-input-target=x86_64-linux", "-"],
                                    input="unknown_instruction\n", capture_output=True, text=True, timeout=10)
             self.assertNotEqual(error.returncode, 0)
             self.assertIn("-:1:1: error: unsupported instruction", error.stderr)
@@ -553,8 +564,8 @@ twice:
             main.write_text("int answer();\nint main() { return answer() - 42; }\n")
             helper.write_text('#include "message.hpp"\nint answer() { return value; }\n')
             header.write_text("constexpr int value = 42;\n")
-            command = [BINARY, "build", "--build-dir", str(root / "build"),
-                       "--output", str(root / "app"), str(main), str(helper)]
+            command = [BINARY, "build", "-build-dir", str(root / "build"),
+                       "-o", str(root / "app"), str(main), str(helper)]
 
             first = subprocess.run(command, text=True, capture_output=True,
                                    timeout=180)

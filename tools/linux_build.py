@@ -16,7 +16,7 @@ from build_cache import restore_build_cache
 from remap_embedded_dependencies import remap
 
 
-def configure(volume, compiler, platform="linux"):
+def configure(volume, compiler, platform="linux", projects=("clang", "lld")):
     windows = platform == "windows"
     triple = "x86_64-w64-windows-gnu" if windows else "x86_64-unknown-linux-gnu"
     runtime = volume / "runtime-work" / (platform + "-gnu")
@@ -76,7 +76,7 @@ def configure(volume, compiler, platform="linux"):
                "-DCMAKE_INSTALL_PREFIX=/__llvm", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
                "-DLLVM_HOST_TRIPLE=" + triple, "-DLLVM_DEFAULT_TARGET_TRIPLE=" + triple,
                "-DLLVM_NATIVE_TOOL_DIR=" + str(volume / "build/bin"),
-               "-DLLVM_ENABLE_PROJECTS=clang;lld", "-DLLVM_TARGETS_TO_BUILD=all",
+               "-DLLVM_ENABLE_PROJECTS=" + ";".join(projects), "-DLLVM_TARGETS_TO_BUILD=all",
                "-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=all", "-DLLVM_ENABLE_LTO=Thin",
                "-DLLVM_ENABLE_RTTI=ON", "-DLLVM_ENABLE_EH=OFF", "-DBUILD_SHARED_LIBS=OFF",
                "-DLLVM_BUILD_LLVM_DYLIB=OFF", "-DLLVM_LINK_LLVM_DYLIB=OFF",
@@ -108,12 +108,14 @@ if __name__ == "__main__":
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--platform", choices=("linux", "windows"), default="linux")
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--projects", nargs="+", default=["clang", "lld"],
+                        help="LLVM projects to enable in the existing host build")
     parser.add_argument("--targets", nargs="+", default=["LLVMOrcJIT", "LLVMX86CodeGen"])
     args = parser.parse_args()
     if not 1 <= args.jobs <= 8:
         parser.error("--jobs must be between 1 and 8")
     volume = workspace()
-    build, environment = configure(volume, args.compiler.absolute(), args.platform)
+    build, environment = configure(volume, args.compiler.absolute(), args.platform, args.projects)
     if args.build:
         with (build.parent / "build.log").open("a") as log:
             for target in args.targets:
