@@ -7,13 +7,14 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from recovered_paths import windows_target_resources
 from macos_build import PROJECT, RELEASE, workspace, build_environment
 from prepare_linux_runtime import build_cxx_runtime
 
 def prepare_imports(volume, compiler, zig_lib):
     """Reuse upstream MinGW DLL exports and GUID definitions."""
     sources = zig_lib / "libc/mingw"
-    target = PROJECT / "recovered/llvm-all/inmemory/payload/root/targets/x86_64-windows-gnu"
+    target = windows_target_resources(PROJECT, volume)
     imports = volume / "runtime-work/windows-gnu/imports"
     imports.mkdir(parents=True, exist_ok=True)
     environment = build_environment(volume)
@@ -30,6 +31,8 @@ def prepare_imports(volume, compiler, zig_lib):
             continue
         retained = target / "lib" / (name + ".lib")
         if retained.is_file():
+            if library.is_symlink():
+                library.unlink()
             library.symlink_to(retained)
             continue
         definitions = sources / "lib-common" / (name + ".def")
@@ -48,7 +51,7 @@ def prepare_imports(volume, compiler, zig_lib):
 
 
 def prepare(volume, compiler, jobs):
-    target = PROJECT / "recovered/llvm-all/inmemory/payload/root/targets/x86_64-windows-gnu"
+    target = windows_target_resources(PROJECT, volume)
     if not (target / "lib/zigc.lib").is_file():
         raise RuntimeError("retained Windows target resources are missing")
     root = volume / "runtime-work/windows-gnu"

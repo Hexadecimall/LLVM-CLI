@@ -121,15 +121,63 @@ llvm lld -flavor gnu --version
 llvm wasm-ld --version
 ```
 
-`llvm ld` and `llvm lld` use the embedded LLD, never `/usr/bin/ld` or another
-external linker. They infer ELF, Mach-O, COFF, or WebAssembly from input object
-files and recognized linker flags. Use `-flavor gnu`, `-flavor darwin`,
-`-flavor link`, or `-flavor wasm` when inputs are ambiguous (such as bitcode or
-an archive alone). The format-specific commands `ld.lld`, `ld64.lld`,
-`lld-link`, and `wasm-ld` remain available directly.
+`llvm ld` and `llvm lld` use embedded LLD. They infer ELF, Mach-O, COFF, or
+WebAssembly from input objects and recognized linker flags. Use `--target`
+to select the linker's format when inputs are ambiguous. The selected linker
+uses its own options for entry points, architecture, and platform versions.
+`-flavor gnu`, `-flavor darwin`, `-flavor link`, and `-flavor wasm` also select
+the format. The format-specific `ld.lld`, `ld64.lld`, `lld-link`, and `wasm-ld`
+commands remain available directly.
 
-Clang also covers Objective-C, Objective-C++, and assembly via `-x`; `llc`
-accepts LLVM IR. Run `llvm compile-targets` for the installed support summary.
+### Assembly
+
+`llvm asm` assembles and links an executable in one invocation. Use `-c` or
+an `.o` or `.obj` output name to keep an object, or `--link` to link regardless
+of the suffix. LLVM's integrated assembler handles native source and
+preprocessed `.S` files. Linking accepts Clang driver options such as `-shared`,
+`-nostdlib`, `-L`, `-l`, and `-Wl,`. `--entry` selects a custom link entry point.
+
+The assembly command runs on macOS and on the x86-64 Linux and Windows core
+prebuilds. [Host validation pre-release](https://github.com/Hexadecimall/LLVM-CLI/releases/tag/host-probes-23.1.6)
+
+```sh
+llvm asm -compile-target arm64-macos main.s -o main
+llvm asm -compile-target x86_64-linux-musl -nostdlib --entry _start exit.s -o exit-linux
+llvm asm --input-target x86_64-linux-gnu -compile-target arm64-macos exit.s -o exit-mac
+llvm asm --input-target aarch64-linux-musl -compile-target x86_64-windows-gnu arm.s -o exit.exe
+llvm asm --input-target x86_64-windows-msvc --syntax masm -compile-target arm64-macos win.asm -o win-mac
+llvm asm --input-target aarch64-windows-msvc --syntax armasm -compile-target aarch64-linux-musl win-arm.asm -o win-arm-linux
+llvm asm --input-target x86_64-macos -compile-target wasm32-wasi main.s -o main.wasm
+llvm mc -compile-target x86_64-linux-musl --filetype=obj exit.s -o exit.o
+llvm lld --target x86_64-linux-musl -e _start exit.o -o exit-linux
+```
+
+`--input-target` selects the source CPU and ABI. Translation accepts x86-64
+and ARM64 Linux, macOS, and Windows assembly. Use Intel or AT&T syntax on
+x86-64, MASM for Windows x86-64, and unified syntax or `--syntax armasm` on
+ARM64. The ARMASM dialect supports common directives such as `AREA`, `EQU`,
+`DCB`, `PROC`, and `ENTRY`. `--source-entry`
+selects a starting label and `--define NAME=INTEGER` supplies assembly
+constants. The translator covers scalar integer and memory operations,
+branches, calls, stacks, and common data directives. Its Unix runtime handles
+read, write, close, seek, getpid, and exit. Windows standard-handle I/O,
+process exit, and a set of common imported calls are supported. SIMD,
+arbitrary OS imports and syscalls, and specialized instruction sets remain
+in native assembly mode or require source changes.
+
+Translation defaults to `-O2`. Use `-O0` through `-O3`, `-Os`, `-Oz`, or
+`--optimize LEVEL` to choose the optimizer setting. `-Omax` selects `-O3`.
+`--lto=thin` or `--lto=full` enables link-time optimization, and `--cpu` picks
+the destination CPU for tuning and instruction selection. Use `-g` to map
+translated instructions to source lines. `--emit=assembly` or
+`--emit=llvm-ir` writes an intermediate representation. `--linker-arg` and
+`-Wl,` pass options to the embedded linker.
+
+`llvm mc` provides encoding, lexing, and disassembly controls and accepts the
+same `-compile-target` syntax. `llvm as` assembles LLVM IR into bitcode, and
+`llvm llc` lowers LLVM IR to assembly or a native object. Clang also covers
+Objective-C and Objective-C++. Run `llvm compile-targets` for the installed
+support summary.
 
 The LLVM backends produce assembly and objects for their supported CPUs and
 object formats. macOS C/C++ compilation uses embedded Darwin libc headers and
@@ -177,7 +225,7 @@ Windows C++ standard-library headers and libraries are not yet embedded, so
 `llvm c++ -compile-target x86_64-windows-gnu` is not a complete hosted C++
 toolchain. C and freestanding C++ remain available.
 
-`-compile-target` selects the target for Clang, Flang, or `llc`. Flang 23 has
+`-compile-target` selects the target for Clang, Flang, `llc`, `asm`, or `mc`. Flang 23 has
 target-specific lowering for fewer architectures than Clang, so some valid
 Clang targets cannot compile Fortran. The embedded Fortran link runtime and
 intrinsic modules currently cover the native Apple Silicon/macOS target;

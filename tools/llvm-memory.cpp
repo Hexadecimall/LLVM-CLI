@@ -4,6 +4,7 @@
 #include "pack-format.h"
 #include "native-wrappers.h"
 #include "incremental-build.h"
+#include "portable-asm.h"
 
 #include <zstd.h>
 
@@ -36,6 +37,7 @@
 #include <sys/syscall.h>
 #elif defined(_WIN32)
 #define NOMINMAX
+#include <io.h>
 #include <windows.h>
 #include <shellapi.h>
 #endif
@@ -281,6 +283,10 @@ void setEnvironment(const char *name, const char *value) {
 }
 
 std::string resolveTool(std::string requested) {
+  if (requested == "asm") {
+    const std::string assembler = resolveTool("llvm-mc");
+    return assembler.empty() ? resolveTool("clang") : assembler;
+  }
   if (requested == "llvm" || findEntry("bundles/" + requested + ".bundle"))
     return requested;
   if (const Entry *alias = findEntry("aliases/" + requested)) {
@@ -377,8 +383,13 @@ bool isFlangDriver(std::string_view name) {
   return name == "flang" || name == "flang-new";
 }
 
+bool isMachineCodeCommand(std::string_view name) {
+  return name == "asm" || name == "mc" || name == "llvm-mc";
+}
+
 bool isCompilerCommand(std::string_view name) {
-  return isClangDriver(name) || isFlangDriver(name) || name == "llc";
+  return isClangDriver(name) || isFlangDriver(name) || name == "llc" ||
+         isMachineCodeCommand(name);
 }
 
 struct CompileTarget {
@@ -597,6 +608,17 @@ bool parseCompileTarget(std::string_view value, CompileTarget &target) {
     arch = "aarch64";
   else if (arch == "amd64")
     arch = "x86_64";
+  std::string versionedAppleOS;
+  for (std::string_view name : {"macosx", "macos", "darwin", "ios", "tvos", "watchos", "visionos"}) {
+    if (!os.starts_with(name)) continue;
+    const auto version = std::string_view(os).substr(name.size());
+    if (version.empty() || version.front() < '0' || version.front() > '9' ||
+        version.find_first_not_of("0123456789.") != std::string_view::npos)
+      continue;
+    versionedAppleOS = (name == "macos" ? "macosx" : std::string(name)) + std::string(version);
+    os = std::string(name);
+    break;
+  }
   if (os == "darwin" || os == "macosx")
     os = "macos";
   else if (os == "wasip1")
@@ -614,8 +636,8 @@ bool parseCompileTarget(std::string_view value, CompileTarget &target) {
                                 arch == "aarch64" ? "aarch64" : arch;
   if (target.Os == "macos" || target.Os == "ios" || target.Os == "tvos" ||
       target.Os == "watchos" || target.Os == "visionos") {
-    target.Triple = clangArch + "-apple-" +
-        (target.Os == "macos" ? "macosx" : target.Os);
+    target.Triple = clangArch + "-apple-" + (versionedAppleOS.empty()
+        ? (target.Os == "macos" ? "macosx" : target.Os) : versionedAppleOS);
     if (!abi.empty() && abi != "none")
       target.Triple += "-" + abi;
   } else if (target.Os == "windows") {
@@ -663,7 +685,41 @@ bool hasArgumentPrefix(int argc, char **argv, int firstArgument,
   return false;
 }
 
+bool hasMCOption(int argc, char **argv, int firstArgument, std::string_view name) {
+  for (int index = firstArgument; index < argc; ++index) {
+    std::string_view argument(argv[index]);
+    if (argument == "--")
+      break;
+    if (!argument.starts_with('-'))
+      continue;
+    argument.remove_prefix(argument.starts_with("--") ? 2 : 1);
+    if (argument.substr(0, argument.find('=')) == name)
+      return true;
+  }
+  return false;
+}
+
 enum class LinkFlavor { Unknown, Elf, MachO, Coff, Wasm, Conflict };
+
+LinkFlavor parseLinkFlavor(std::string_view name) {
+  if (name == "gnu" || name == "ld" || name == "ld.lld")
+    return LinkFlavor::Elf;
+  if (name == "darwin" || name == "ld64" || name == "ld64.lld")
+    return LinkFlavor::MachO;
+  if (name == "link")
+    return LinkFlavor::Coff;
+  if (name == "wasm")
+    return LinkFlavor::Wasm;
+  return LinkFlavor::Unknown;
+}
+
+LinkFlavor targetLinkFlavor(const CompileTarget &target) {
+  if (target.Arch.starts_with("wasm")) return LinkFlavor::Wasm;
+  if (target.Os == "windows" || target.Os == "uefi") return LinkFlavor::Coff;
+  if (target.Triple.find("-apple-") != std::string::npos || target.Os == "macos")
+    return LinkFlavor::MachO;
+  return LinkFlavor::Elf;
+}
 
 LinkFlavor linkFlavorFromFile(std::string_view path) {
 #ifdef _WIN32
@@ -807,7 +863,8 @@ bool isDriverLink(int argc, char **argv, int firstArgument) {
 int runBundle(const std::string &bundleName, const std::string &invokedName,
               int argc, char **argv, int firstArgument,
               std::string_view symbolOverride = {},
-              const CompileTarget *compileTarget = nullptr) {
+              const CompileTarget *compileTarget = nullptr,
+              bool rawAssembly = false) {
   if (bundleName == "lldb" || bundleName == "lldb-dap" ||
       bundleName == "lldb-mcp" || bundleName == "python3.14") {
     if (!configureEmbeddedPython()) {
@@ -1048,7 +1105,12 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
       findEntry("root/targets/" + compileTarget->Requested +
                 "/lib/libc++.a") &&
       !hasUserSysroot(argc, argv, firstArgument);
-  if (crossTarget && !recursiveFrontend) {
+  if (isMachineCodeCommand(invokedName)) {
+    if (crossTarget) {
+      targetOption = "--triple=" + compileTarget->Triple;
+      arguments.push_back(targetOption.data());
+    }
+  } else if (crossTarget && !recursiveFrontend) {
     if (useEmbeddedLibc && dynamicExecutable &&
         !findEntry("root/targets/" + compileTarget->Requested +
                    (gnuLinux ? "/lib/libc.so.6" : "/lib/libc.so"))) {
@@ -1136,7 +1198,8 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
     }
     if (embeddedLibc && !hasUserSysroot(argc, argv, firstArgument)) {
       targetRoot = "/__llvm/targets/" + compileTarget->Requested;
-      arguments.push_back(const_cast<char *>("-nostdlibinc"));
+      if (!rawAssembly)
+        arguments.push_back(const_cast<char *>("-nostdlibinc"));
       if (embeddedCpp &&
           !hasArgument(argc, argv, firstArgument, "-nostdinc++")) {
         arguments.push_back(const_cast<char *>("-nostdinc++"));
@@ -1181,13 +1244,21 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
       }
       else
         includeLayers = {"wasm-wasi-musl", "generic-musl"};
-      for (std::size_t index = 0; index < includeLayers.size(); ++index) {
+      for (std::size_t index = 0; !rawAssembly && index < includeLayers.size(); ++index) {
         targetIncludes[index] = targetRoot + "/include/" +
                                 std::string(includeLayers[index]);
         arguments.push_back(const_cast<char *>("-isystem"));
         arguments.push_back(targetIncludes[index].data());
       }
       if (useEmbeddedLibc && isDriverLink(argc, argv, firstArgument)) {
+        const bool explicitLanguage = hasArgumentPrefix(argc, argv, firstArgument, "-x");
+        const auto addRuntimeInput = [&](std::string path) {
+          // An active -x applies to subsequent compiler inputs, including archives.
+          if (explicitLanguage)
+            arguments.push_back(const_cast<char *>("-Xlinker"));
+          targetRuntimeFiles.push_back(std::move(path));
+          arguments.push_back(targetRuntimeFiles.back().data());
+        };
         arguments.push_back(const_cast<char *>("-nostdlib"));
         if (sharedLink && compileTarget->Os == "wasi") {
           if (!hasArgumentPrefix(argc, argv, firstArgument,
@@ -1203,28 +1274,23 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
           if (dynamicExecutable &&
               !hasArgument(argc, argv, firstArgument, "-no-pie"))
             arguments.push_back(const_cast<char *>("-pie"));
-          targetRuntimeFiles.emplace_back(targetRoot + "/lib/" +
+          addRuntimeInput(targetRoot + "/lib/" +
               (compileTarget->Os == "wasi" ? "crt1-command.o" :
                compileTarget->Os == "windows" ? "crt2.obj" :
                gnuLinux ? "crt1.o" : dynamicExecutable &&
                !hasArgument(argc, argv, firstArgument, "-no-pie")
                    ? "Scrt1.o" : "crt1.o"));
-          arguments.push_back(targetRuntimeFiles.back().data());
         } else if (compileTarget->Os == "windows") {
-          targetRuntimeFiles.emplace_back(targetRoot + "/lib/dllcrt2.obj");
-          arguments.push_back(targetRuntimeFiles.back().data());
+          addRuntimeInput(targetRoot + "/lib/dllcrt2.obj");
         }
         if (gnuLinux) {
-          targetRuntimeFiles.emplace_back(targetRoot + "/lib/crtbegin.o");
-          arguments.push_back(targetRuntimeFiles.back().data());
+          addRuntimeInput(targetRoot + "/lib/crtbegin.o");
           arguments.push_back(const_cast<char *>("-Wl,--start-group"));
         }
         if (embeddedCpp && !hasArgument(argc, argv, firstArgument, "-nostdlib++") &&
             (gnuLinux || compileTarget->Os == "windows")) {
-          for (std::string_view name : {"libc++.a", "libc++abi.a", "libunwind.a"}) {
-            targetRuntimeFiles.emplace_back(targetRoot + "/lib/" + std::string(name));
-            arguments.push_back(targetRuntimeFiles.back().data());
-          }
+          for (std::string_view name : {"libc++.a", "libc++abi.a", "libunwind.a"})
+            addRuntimeInput(targetRoot + "/lib/" + std::string(name));
         }
         if (compileTarget->Os == "windows") {
           if (!hasArgumentPrefix(argc, argv, firstArgument, "-Wl,-e,") &&
@@ -1245,34 +1311,26 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
             if (!entry.Path.starts_with(prefix) ||
                 !entry.Path.ends_with(".lib"))
               continue;
-            targetRuntimeFiles.emplace_back("/__llvm/" + entry.Path.substr(5));
-            arguments.push_back(targetRuntimeFiles.back().data());
+            addRuntimeInput("/__llvm/" + entry.Path.substr(5));
           }
           arguments.push_back(const_cast<char *>("-Wl,--end-group"));
         } else if (gnuLinux) {
           for (std::string_view name : {"libc_nonshared.a", "libcompiler_rt.a", "libc.so.6",
-                                       "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1"}) {
-            targetRuntimeFiles.emplace_back(targetRoot + "/lib/" + std::string(name));
-            arguments.push_back(targetRuntimeFiles.back().data());
-          }
+                                       "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1"})
+            addRuntimeInput(targetRoot + "/lib/" + std::string(name));
           arguments.push_back(const_cast<char *>("-Wl,--end-group"));
-          targetRuntimeFiles.emplace_back(targetRoot + "/lib/crtend.o");
-          arguments.push_back(targetRuntimeFiles.back().data());
+          addRuntimeInput(targetRoot + "/lib/crtend.o");
         } else {
           if (embeddedCpp &&
               !hasArgument(argc, argv, firstArgument, "-nostdlib++") &&
               !sharedLink) {
             for (std::string_view library : {"libc++.a", "libc++abi.a",
-                                             "libunwind.a"}) {
-              targetRuntimeFiles.emplace_back(targetRoot + "/lib/" +
-                                              std::string(library));
-              arguments.push_back(targetRuntimeFiles.back().data());
-            }
+                                             "libunwind.a"})
+              addRuntimeInput(targetRoot + "/lib/" + std::string(library));
           }
           if (compileTarget->Os == "linux" &&
               (dynamicExecutable || sharedLink)) {
-            targetRuntimeFiles.emplace_back(targetRoot + "/lib/libc.so");
-            arguments.push_back(targetRuntimeFiles.back().data());
+            addRuntimeInput(targetRoot + "/lib/libc.so");
           }
           for (std::string_view library : {"libc.a", "libzigc.a",
                                            "libcompiler_rt.a"}) {
@@ -1283,9 +1341,7 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
               continue;
             if (compileTarget->Os == "wasi" && sharedLink)
               continue;
-            targetRuntimeFiles.emplace_back(targetRoot + "/lib/" +
-                                            std::string(library));
-            arguments.push_back(targetRuntimeFiles.back().data());
+            addRuntimeInput(targetRoot + "/lib/" + std::string(library));
           }
         }
       }
@@ -1303,8 +1359,9 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
       }
       if (rawTarget.empty() && (compileTarget == nullptr || compileTarget->Os != "wasi")) {
         if (!hasArgumentPrefix(argc, argv, firstArgument, "--ld-path=")) {
+          const bool msvcTarget = platform && platform->Os == "windows" && platform->Triple.ends_with("-msvc");
           linkerPathOption = std::string("--ld-path=/__llvm/bin/") +
-              (applePlatform ? "ld64.lld" : "ld.lld");
+              (applePlatform ? "ld64.lld" : msvcTarget ? "lld-link" : "ld.lld");
           arguments.push_back(linkerPathOption.data());
         }
       }
@@ -1336,6 +1393,353 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
   std::rotate(separator, originalEnd, arguments.end());
   arguments.push_back(nullptr);
   return entrypoint(static_cast<int>(arguments.size() - 1), arguments.data());
+}
+
+void printAssemblerHelp() {
+  std::cout <<
+      "LLVM-CLI embedded assembler and linker\n"
+      "Usage: llvm asm [-compile-target <target>] [options] FILE...\n"
+      "  -o FILE              Write an executable, or an object for .o/.obj\n"
+      "  -c                   Assemble without linking\n"
+      "  --link               Link an executable regardless of its suffix\n"
+      "  --entry SYMBOL       Select the link entry point\n"
+      "  --input-target TRIPLE Translate x86-64 or ARM64 Linux, macOS, or Windows assembly\n"
+      "  --source-entry LABEL  Start translation at an explicit source label\n"
+      "  --syntax DIALECT      Select auto, intel, att, masm, unified, or armasm\n"
+      "  --define NAME=VALUE   Define an assembly constant for translation\n"
+      "  --emit TYPE           Write executable, object, assembly, or llvm-ir output\n"
+      "  -O0..-O3, -Os, -Oz    Optimize translated code (default -O2)\n"
+      "  --optimize LEVEL     Set 0, 1, 2, 3, s, z, or max\n"
+      "  --lto[=thin|full]    Enable link-time optimization\n"
+      "  --cpu NAME           Select the target CPU\n"
+      "  --linker-arg ARG     Forward one argument to the embedded linker\n"
+      "  -g                   Include source-level debug information\n"
+      "  -                    Read assembly from standard input\n"
+      "Driver options include -g, -march, -mcpu, -mabi, -shared, -static, -nostdlib, -I, -L, -l, and -Wl,.\n";
+}
+
+class AssemblerInput {
+  std::FILE *File = nullptr;
+  int Saved = -1;
+  bool Redirected = false;
+
+public:
+  bool redirect(std::string_view source) {
+    File = std::tmpfile();
+    if (!File || std::fwrite(source.data(), 1, source.size(), File) != source.size() ||
+        std::fseek(File, 0, SEEK_SET) != 0)
+      return false;
+#ifdef _WIN32
+    Saved = ::_dup(0);
+    Redirected = Saved >= 0 && ::_dup2(::_fileno(File), 0) >= 0;
+#else
+    Saved = ::dup(0);
+    Redirected = Saved >= 0 && ::dup2(::fileno(File), 0) >= 0;
+#endif
+    return Redirected;
+  }
+
+  ~AssemblerInput() {
+#ifdef _WIN32
+    if (Redirected) ::_dup2(Saved, 0);
+    if (Saved >= 0) ::_close(Saved);
+#else
+    if (Redirected) ::dup2(Saved, 0);
+    if (Saved >= 0) ::close(Saved);
+#endif
+    if (File) std::fclose(File);
+  }
+};
+
+int runAssembler(int argc, char **argv, int first, const CompileTarget *target) {
+  if (first == argc || hasArgument(argc, argv, first, "--help") ||
+      hasArgument(argc, argv, first, "-h")) {
+    printAssemblerHelp();
+    return 0;
+  }
+  std::string mc = resolveTool("llvm-mc");
+#ifdef _WIN32
+  if (mc != "llvm") mc.clear();
+#endif
+  if (hasArgument(argc, argv, first, "--help-mc")) {
+    if (mc.empty()) {
+      std::cerr << "LLVM: asm: LLVM MC is unavailable on this host\n";
+      return 1;
+    }
+    char *help[] = {const_cast<char *>("--help")};
+    return runBundle(mc, "llvm-mc", 1, help, 0);
+  }
+  std::vector<std::string> arguments;
+  std::vector<std::size_t> inputs;
+  std::vector<std::string_view> defines;
+  std::string_view output, inputTarget, entry, sourceEntry, fileType, cpu, syntax;
+  bool explicitLink = false, objectOnly = false, endOptions = false;
+  bool portable = false, llvmIR = false, optimized = false, requestedLTO = false;
+  bool debugLines = false;
+  for (int index = first; index < argc; ++index) {
+    const std::string_view arg(argv[index]);
+    if (endOptions || arg == "-" || !arg.starts_with('-')) {
+      inputs.push_back(arguments.size());
+    } else if (arg == "--") {
+      endOptions = true;
+    } else if (arg == "--link" || arg == "-c" || arg == "-S") {
+      explicitLink |= arg == "--link";
+      objectOnly |= arg == "-c";
+      if (arg == "-S") fileType = "asm";
+      continue;
+    } else {
+      const auto equal = arg.find('=');
+      const auto name = arg.substr(0, equal);
+      if (name == "--lto") {
+        const auto value = equal == std::string_view::npos ? "thin" : arg.substr(equal+1);
+        if (value != "thin" && value != "full" && value != "off") {
+          std::cerr << "LLVM: asm: --lto expects thin, full, or off\n";
+          return 2;
+        }
+        arguments.emplace_back(value == "off" ? "-fno-lto" : "-flto=" + std::string(value));
+        requestedLTO |= value != "off";
+        continue;
+      }
+      if (name == "--input-target" || name == "--entry" || name == "--filetype" ||
+          name == "-filetype" || name == "-o" || name == "--output" || name == "--source-entry" ||
+          name == "--syntax" || name == "--emit" || name == "--cpu" || name == "--optimize" ||
+          name == "--linker-arg" || name == "--define") {
+        const std::string_view value = equal == std::string_view::npos
+            ? (index + 1 < argc ? argv[++index] : "") : arg.substr(equal + 1);
+        if (value.empty()) {
+          std::cerr << "LLVM: asm: " << name << " requires a value\n";
+          return 2;
+        }
+        if (name == "--input-target") {
+          if (portable) {
+            std::cerr << "LLVM: asm: --input-target may be specified only once\n";
+            return 2;
+          }
+          portable = true;
+          inputTarget = value;
+        } else if (name == "--entry") {
+          entry = value;
+        } else if (name == "--source-entry") {
+          sourceEntry = value;
+        } else if (name == "--syntax") {
+          syntax = value;
+        } else if (name == "--cpu") {
+          cpu = value;
+        } else if (name == "--define") {
+          defines.push_back(value);
+        } else if (name == "--optimize") {
+          if (value != "0" && value != "1" && value != "2" && value != "3" &&
+              value != "s" && value != "z" && value != "max") {
+            std::cerr << "LLVM: asm: --optimize expects 0, 1, 2, 3, s, z, or max\n";
+            return 2;
+          }
+          optimized = true;
+          arguments.emplace_back("-O" + std::string(value == "max" ? "3" : value));
+        } else if (name == "--linker-arg") {
+          arguments.emplace_back("-Xlinker");
+          arguments.emplace_back(value);
+        } else if (name == "--emit") {
+          if (value == "executable") explicitLink = true;
+          else if (value == "object") objectOnly = true;
+          else if (value == "assembly" || value == "llvm-ir") {
+            fileType = "asm";
+            llvmIR = value == "llvm-ir";
+          } else {
+            std::cerr << "LLVM: asm: --emit expects executable, object, assembly, or llvm-ir\n";
+            return 2;
+          }
+        } else if (name == "-o" || name == "--output") {
+          output = value;
+          arguments.emplace_back("-o");
+          arguments.emplace_back(value);
+        } else {
+          fileType = value;
+        }
+        continue;
+      }
+      if (arg.starts_with("-g")) debugLines = arg != "-g0";
+      constexpr std::array optionsWithValue{"-I", "-D", "-U", "-B", "-L", "-l", "-x",
+          "-isysroot", "--sysroot", "--target", "-target", "-Xclang", "-Xlinker",
+          "-Xassembler", "-arch", "--triple", "-triple", "--mcpu", "-mcpu",
+          "--mattr", "-mattr", "-defsym", "--defsym", "-M", "-MF", "-MT", "-MQ", "-mllvm",
+          "-include", "-imacros", "-isystem", "-resource-dir", "--config"};
+      if (std::ranges::find(optionsWithValue, arg) != optionsWithValue.end()) {
+        arguments.emplace_back(arg);
+        if (index + 1 < argc)
+          arguments.emplace_back(argv[++index]);
+        continue;
+      }
+    }
+    arguments.emplace_back(arg);
+  }
+  if (!portable && (!sourceEntry.empty() || !syntax.empty() || !defines.empty() || llvmIR)) {
+    std::cerr << "LLVM: asm: --source-entry, --syntax, --define, and LLVM IR output require --input-target\n";
+    return 2;
+  }
+  const bool mcAction = hasMCOption(argc, argv, first, "show-encoding") ||
+      hasMCOption(argc, argv, first, "as-lex") || hasMCOption(argc, argv, first, "disassemble") ||
+      hasMCOption(argc, argv, first, "mdis") || hasMCOption(argc, argv, first, "cdis") ||
+      hasMCOption(argc, argv, first, "show-inst") || hasMCOption(argc, argv, first, "show-inst-operands") ||
+      hasMCOption(argc, argv, first, "version");
+  objectOnly |= hasMCOption(argc, argv, first, "assemble");
+  if (explicitLink && (objectOnly || !fileType.empty() || mcAction)) {
+    std::cerr << "LLVM: asm: --link cannot be combined with an assembler output mode\n";
+    return 2;
+  }
+  const bool assemblyOnly = objectOnly || !fileType.empty() || mcAction ||
+      (!explicitLink && (output == "-" || output.ends_with(".o") || output.ends_with(".obj")));
+  if (assemblyOnly && !entry.empty()) {
+    std::cerr << "LLVM: asm: --entry requires executable linking\n";
+    return 2;
+  }
+  const bool preprocessed = std::ranges::any_of(inputs, [&](std::size_t index) {
+    return std::string_view(arguments[index]).ends_with(".S");
+  }) || hasArgument(argc, argv, first, "-x");
+  const bool requiresMC = !portable && (mcAction || (!fileType.empty() && fileType != "obj"));
+  if (requiresMC && mc.empty()) {
+    std::cerr << "LLVM: asm: this output mode requires LLVM MC\n";
+    return 1;
+  }
+  const bool useMC = !mc.empty() && !portable && assemblyOnly && (!preprocessed || requiresMC);
+  if (useMC && (optimized || requestedLTO)) {
+    std::cerr << "LLVM: asm: optimization and LTO for assembler outputs require --input-target\n";
+    return 2;
+  }
+  std::vector<std::string> options;
+  AssemblerInput translatedInput;
+  if (useMC) {
+    if (!cpu.empty()) options.emplace_back("--mcpu=" + std::string(cpu));
+    if (!fileType.empty())
+      options.emplace_back("--filetype=" + std::string(fileType));
+    else if (!mcAction)
+      options.emplace_back("--filetype=obj");
+  } else {
+    if (hasArgument(argc, argv, first, "-fno-integrated-as") ||
+        hasArgument(argc, argv, first, "-no-integrated-as") ||
+        hasArgument(argc, argv, first, "-fno-integrated-cc1") ||
+        hasMCOption(argc, argv, first, "ld-path")) {
+      std::cerr << "LLVM: asm: executable builds use the embedded assembler and linker\n";
+      return 2;
+    }
+    for (int index = first; index < argc && std::string_view(argv[index]) != "--"; ++index) {
+      const std::string_view arg(argv[index]);
+      if ((arg.starts_with("-fuse-ld=") && arg != "-fuse-ld=lld") || arg == "-fuse-ld") {
+        std::cerr << "LLVM: asm: only the embedded LLD linker is supported\n";
+        return 2;
+      }
+    }
+    options.emplace_back("-B/__llvm/bin");
+    options.emplace_back("-fintegrated-cc1");
+    if (!cpu.empty()) {
+      const auto architecture = target ? std::string_view(target->Arch) : std::string_view{};
+      const bool x86 = architecture == "x86_64" || architecture == "x86" || architecture == "i386"
+#if defined(__x86_64__) || defined(_M_X64)
+          || architecture.empty()
+#endif
+          ;
+      options.emplace_back(std::string(x86 ? "-march=" : "-mcpu=") + std::string(cpu));
+    }
+    if (assemblyOnly && fileType != "asm")
+      options.emplace_back("-c");
+    if (!entry.empty()) {
+      const bool msvc = target && target->Triple.ends_with("-msvc");
+      options.emplace_back(msvc ? "-Wl,/entry:" + std::string(entry) : "-Wl,-e," + std::string(entry));
+    }
+    if (portable) {
+      CompileTarget sourceTarget;
+      if (!parseCompileTarget(inputTarget, sourceTarget) ||
+          (sourceTarget.Arch != "x86_64" && sourceTarget.Arch != "aarch64") ||
+          (sourceTarget.Os != "linux" && sourceTarget.Os != "macos" && sourceTarget.Os != "windows")) {
+        std::cerr << "LLVM: asm: --input-target accepts x86-64 or ARM64 Linux, macOS, or Windows assembly\n";
+        return 2;
+      }
+      if (inputs.size() != 1 || preprocessed || mcAction || !entry.empty() ||
+          (!fileType.empty() && fileType != "asm" && fileType != "obj")) {
+        std::cerr << "LLVM: asm: translation requires one raw assembly input and supports executable, object, and assembly output\n";
+        return 2;
+      }
+      if (fileType == "asm")
+        options.emplace_back("-S");
+      if (llvmIR) options.emplace_back("-emit-llvm");
+      const std::string filename = arguments[inputs.front()];
+      std::ifstream file;
+      if (filename != "-") {
+        file.open(std::filesystem::path(std::u8string(filename.begin(),filename.end())));
+        if (!file) {
+          std::cerr << "LLVM: asm: cannot open '" << filename << "'\n";
+          return 1;
+        }
+      }
+      const auto isa = sourceTarget.Arch == "aarch64" ? AssemblyISA::AArch64 : AssemblyISA::X86_64;
+      const auto os = sourceTarget.Os == "macos" ? AssemblyOS::Darwin :
+                      sourceTarget.Os == "windows" ? AssemblyOS::Windows : AssemblyOS::Linux;
+      auto dialect = AssemblySyntax::Auto;
+      if (syntax == "intel") dialect = AssemblySyntax::Intel;
+      else if (syntax == "att") dialect = AssemblySyntax::ATT;
+      else if (syntax == "masm" || ((syntax.empty() || syntax == "auto") && os == AssemblyOS::Windows &&
+                                   isa == AssemblyISA::X86_64 && filename.ends_with(".asm")))
+        dialect = AssemblySyntax::MASM;
+      else if (syntax == "unified") dialect = AssemblySyntax::Unified;
+      else if (syntax == "armasm") dialect = AssemblySyntax::ARMASM;
+      else if (!syntax.empty() && syntax != "auto") {
+        std::cerr << "LLVM: asm: --syntax expects auto, intel, att, masm, unified, or armasm\n";
+        return 2;
+      }
+      if ((isa == AssemblyISA::AArch64 && (dialect == AssemblySyntax::Intel || dialect == AssemblySyntax::ATT ||
+                                          dialect == AssemblySyntax::MASM)) ||
+          (isa == AssemblyISA::X86_64 && (dialect == AssemblySyntax::Unified ||
+                                         dialect == AssemblySyntax::ARMASM))) {
+        std::cerr << "LLVM: asm: the selected syntax is incompatible with the source CPU\n";
+        return 2;
+      }
+      const AssemblySource configuration{isa,os,dialect,sourceEntry,defines,debugLines};
+      std::string source;
+      if (!lowerPortableAssembly(filename == "-" ? std::cin : file, filename, configuration,
+                                 source, std::cerr))
+        return 1;
+      if (!translatedInput.redirect(source)) {
+        std::cerr << "LLVM: asm: cannot supply translated source to the compiler: "
+                  << std::strerror(errno) << '\n';
+        return 1;
+      }
+      arguments[inputs.front()] = "-";
+      options.emplace_back("-x");
+      options.emplace_back("c");
+      if (!optimized && !hasArgumentPrefix(argc, argv, first, "-O"))
+        options.emplace_back("-O2");
+      for (auto &argument : arguments)
+        if (argument == "-Omax")
+          argument = "-O3";
+    } else if (!preprocessed && inputs.size() == 1 &&
+               (arguments[inputs.front()] == "-" || arguments[inputs.front()].ends_with(".asm"))) {
+      options.emplace_back("-x");
+      options.emplace_back("assembler");
+    }
+  }
+  options.insert(options.end(), arguments.begin(), arguments.end());
+  std::vector<char *> pointers;
+  for (auto &option : options)
+    pointers.push_back(option.data());
+  if (useMC)
+    return runBundle(mc, "llvm-mc", static_cast<int>(pointers.size()), pointers.data(), 0, {}, target);
+#if defined(__linux__) || defined(_WIN32)
+  CompileTarget nativeTarget;
+  if ((!target || target->Requested == "native") && !hasMCOption(argc, argv, first, "target")) {
+#ifdef _WIN32
+    parseCompileTarget("x86_64-windows-gnu", nativeTarget);
+#elif defined(__aarch64__)
+    parseCompileTarget("aarch64-linux-musl", nativeTarget);
+#else
+    parseCompileTarget("x86_64-linux-gnu", nativeTarget);
+#endif
+    target = &nativeTarget;
+    ActiveCompileTarget = target->Requested;
+  }
+#endif
+  if (!target || target->Os == "macos")
+    configureAppleSdk();
+  return runBundle("llvm", "clang", static_cast<int>(pointers.size()), pointers.data(), 0,
+                   {}, target, !portable && !preprocessed);
 }
 
 int runScript(const std::string &name, int argc, char **argv,
@@ -1446,6 +1850,8 @@ std::string shortcutTarget(std::string_view requested) {
 
 std::vector<std::string> toolNames() {
   std::vector<std::string> names{"llvm", "ld", "build", "licenses"};
+  if (!resolveTool("asm").empty())
+    names.emplace_back("asm");
   for (const Entry &entry : Entries) {
     constexpr std::string_view bundlePrefix = "bundles/";
     constexpr std::string_view aliasPrefix = "aliases/";
@@ -1487,7 +1893,7 @@ void printLinkerHelp() {
       "Usage: llvm lld [linker arguments and input objects]\n"
       "       llvm ld  [linker arguments and input objects]\n"
       "Input objects select ELF, Mach-O, COFF, or WebAssembly.\n"
-      "For ambiguous inputs use -flavor gnu|darwin|link|wasm.\n"
+      "Select a linker with --target <target> or -flavor <gnu|darwin|link|wasm>.\n"
       "Direct names: ld.lld, ld64.lld, lld-link, wasm-ld.\n";
 }
 
@@ -1546,6 +1952,7 @@ void printHelp() {
       "  llvm c++ -O2 -compile-target <arch-os-abi> file.cpp -c\n"
       "  llvm fortran -compile-target <arch-os-abi> file.f90 -c\n"
       "  llvm llc -compile-target <arch-os-abi> module.ll -o module.o\n"
+      "  llvm asm -compile-target <arch-os-abi> file.s -o file.o\n"
       "  llvm compile-targets          Show target and linking support\n"
       "  llvm compile-targets ghidra   Show Ghidra processor mappings\n\n"
       "Starting commands:\n"
@@ -1676,7 +2083,7 @@ bool printToolInfo(std::string requested) {
               << "\n  kind: in-process LLD cross-linker dispatcher"
                  "\n  formats: ELF, Mach-O, COFF, WebAssembly"
                  "\n  override: llvm " << requested
-              << " -flavor <gnu|darwin|link|wasm> [arguments]\n";
+              << " --target <target> [arguments]\n";
     return true;
   }
   const std::string shortcut = shortcutTarget(requested);
@@ -1724,6 +2131,8 @@ bool printToolInfo(std::string requested) {
   if (!resolved.empty()) {
     std::cout << requested << "\n  kind: LLVM multicall command\n  module: "
               << resolved << "\n  path: /__llvm/bin/" << requested << '\n';
+    if (requested == "asm")
+      std::cout << "  linker: embedded LLD via Clang\n";
     return true;
   }
   return false;
@@ -1744,7 +2153,7 @@ bool printExtras(std::string requested = {}) {
         "  llvm <compiler> -compile-target <arch-os-abi> [arguments]\n"
         "  llvm clang|c++ -incremental [Clang arguments]\n"
         "  Applies to cc, c++, cpp, clang, clang++, clang-cpp, "
-        "clang-cl, flang, flang-new, fortran, and llc.\n"
+        "clang-cl, flang, flang-new, fortran, llc, asm, and mc.\n"
         "  Use llvm extras <compiler> for its mapping.\n\n"
         "Short names:\n"
         "  llvm nm -> llvm-nm; llvm ar -> llvm-ar; "
@@ -1758,6 +2167,14 @@ bool printExtras(std::string requested = {}) {
     std::cout << "build\n  syntax: llvm build [options] SOURCE...\n"
                  "  flags: --target, --output, --build-dir, --release, "
                  "--cflag, --ldflag\n";
+    return true;
+  }
+  if (requested == "asm") {
+    printAssemblerHelp();
+    return true;
+  }
+  if (requested == "ld" || requested == "lld") {
+    printLinkerHelp();
     return true;
   }
   const std::string shortcut = shortcutTarget(requested);
@@ -2193,6 +2610,19 @@ int main(int argc, char **argv) {
   if (MainExecutablePath.empty() && argc > 0 && argv[0])
     MainExecutablePath = argv[0];
 
+  const std::string invokedAs = baseName(argc ? argv[0] : nullptr);
+  const bool namedDispatcher = invokedAs == "LLVM" || invokedAs == "llvm";
+  if (namedDispatcher && argc <= 2) {
+    const std::string_view command = argc == 2 ? argv[1] : "help";
+    if (command == "help" || command == "--help" || command == "-h") {
+      printHelp();
+      return 0;
+    }
+    if (command == "version" || command == "--version" || command == "-V") {
+      printVersion();
+      return 0;
+    }
+  }
   if (!initializeIndex()) {
     std::cerr << "LLVM: embedded payload is missing or corrupt\n";
     return 1;
@@ -2205,8 +2635,7 @@ int main(int argc, char **argv) {
     return bundle.empty() ? 127 : runBundle(bundle, name, argc, argv, 4);
   }
 #endif
-  const std::string invokedAs = baseName(argc ? argv[0] : nullptr);
-  const bool dispatcher = invokedAs == "LLVM" || invokedAs == "llvm" ||
+  const bool dispatcher = namedDispatcher ||
       (resolveTool(invokedAs).empty() && !hasScript(invokedAs));
   std::string targetCommand = invokedAs;
   std::string targetCommandName = invokedAs;
@@ -2460,24 +2889,71 @@ int main(int argc, char **argv) {
     ActiveCompileTarget = compileTarget.Requested;
   }
 #endif
+  std::vector<char *> linkerArguments;
   if (requested == "ld" || requested == "lld") {
-    if (!hasArgument(argc, argv, firstArgument, "-flavor") &&
-        !hasArgumentPrefix(argc, argv, firstArgument, "-flavor=") &&
-        (hasArgument(argc, argv, firstArgument, "--help") ||
-         hasArgument(argc, argv, firstArgument, "-h"))) {
-      printLinkerHelp();
-      return 0;
-    }
-    if (hasArgument(argc, argv, firstArgument, "--version") &&
-        argc == firstArgument + 1) {
-      std::cout << "LLD " LLVM_CLI_LLVM_VERSION " (embedded; ELF, Mach-O, COFF, WebAssembly)\n";
-      return 0;
-    }
+    LinkFlavor flavor = LinkFlavor::Unknown;
+    LinkFlavor targetFlavor = LinkFlavor::Unknown;
     if (hasArgument(argc, argv, firstArgument, "-flavor") ||
-        hasArgumentPrefix(argc, argv, firstArgument, "-flavor=")) {
-      requested = "lld";
+        hasArgumentPrefix(argc, argv, firstArgument, "-flavor=") ||
+        hasArgument(argc, argv, firstArgument, "--target") ||
+        hasArgumentPrefix(argc, argv, firstArgument, "--target=")) {
+      for (int index = firstArgument; index < argc; ++index) {
+        const std::string_view argument(argv[index]);
+        if (argument == "--") {
+          linkerArguments.insert(linkerArguments.end(), argv + index, argv + argc);
+          break;
+        }
+        const auto equal = argument.find('=');
+        const auto option = argument.substr(0,equal);
+        if (option != "-flavor" && option != "--target") {
+          linkerArguments.push_back(argv[index]);
+          continue;
+        }
+        LinkFlavor &selection = option == "-flavor" ? flavor : targetFlavor;
+        if (selection != LinkFlavor::Unknown) {
+          std::cerr << "LLVM: " << option << " may be specified only once\n";
+          return 2;
+        }
+        const std::string_view value = equal == std::string_view::npos
+            ? (index + 1 < argc ? argv[++index] : "")
+            : argument.substr(equal+1);
+        if (option == "-flavor") {
+          selection = parseLinkFlavor(value);
+          if (selection == LinkFlavor::Unknown) {
+            std::cerr << "LLVM: expected -flavor <gnu|darwin|link|wasm>\n";
+            return 2;
+          }
+        } else {
+          CompileTarget target;
+          if (!parseCompileTarget(value,target) || target.Ghidra) {
+            std::cerr << "LLVM: expected --target <arch-os-abi> or an LLVM triple\n";
+            return 2;
+          }
+          selection = targetLinkFlavor(target);
+        }
+      }
+      flavor = mergeLinkFlavor(flavor,targetFlavor);
+      if (flavor == LinkFlavor::Conflict) {
+        std::cerr << "LLVM: --target and -flavor select different linker formats\n";
+        return 2;
+      }
+      argc = static_cast<int>(linkerArguments.size());
+      linkerArguments.push_back(nullptr);
+      argv = linkerArguments.data();
+      firstArgument = 0;
     } else {
-      const LinkFlavor flavor = inferLinkFlavor(argc, argv, firstArgument);
+      if (argc == firstArgument || hasArgument(argc, argv, firstArgument, "--help") ||
+          hasArgument(argc, argv, firstArgument, "-h")) {
+        printLinkerHelp();
+        return 0;
+      }
+      if (argc == firstArgument + 1 &&
+          (hasArgument(argc, argv, firstArgument, "--version") ||
+           hasArgument(argc, argv, firstArgument, "-v"))) {
+        std::cout << "LLD " LLVM_CLI_LLVM_VERSION " (embedded; ELF, Mach-O, COFF, WebAssembly)\n";
+        return 0;
+      }
+      flavor = inferLinkFlavor(argc, argv, firstArgument);
       if (flavor == LinkFlavor::Conflict) {
         std::cerr << "LLVM: linker inputs or flags use conflicting formats; "
                      "select one with -flavor <gnu|darwin|link|wasm>\n";
@@ -2492,19 +2968,18 @@ int main(int argc, char **argv) {
                        "file or -flavor <gnu|darwin|link|wasm>\n";
           return 2;
         }
-      } else {
-        requested = flavor == LinkFlavor::Elf ? "ld.lld" :
-                    flavor == LinkFlavor::MachO ? "ld64.lld" :
-                    flavor == LinkFlavor::Coff ? "lld-link" : "wasm-ld";
       }
     }
+    if (flavor != LinkFlavor::Unknown)
+      requested = flavor == LinkFlavor::Elf ? "ld.lld" :
+                  flavor == LinkFlavor::MachO ? "ld64.lld" :
+                  flavor == LinkFlavor::Coff ? "lld-link" : "wasm-ld";
   }
 
   const std::string bundle = resolveTool(requested);
   if (!bundle.empty()) {
     if (selectedTarget && !isCompilerCommand(requested)) {
-      std::cerr << "LLVM: -compile-target applies to clang, flang, and "
-                   "llc compiler commands\n";
+      std::cerr << "LLVM: -compile-target requires an embedded compiler command\n";
       return 2;
     }
     if (selectedTarget && isFlangDriver(requested) &&
@@ -2519,6 +2994,12 @@ int main(int argc, char **argv) {
       std::cerr << "LLVM: Ghidra processor mode '"
                 << compileTarget.Requested
                 << "' currently requires the Clang cc/c++/cpp driver\n";
+      return 2;
+    }
+    if (selectedTarget && isMachineCodeCommand(requested) &&
+        (hasMCOption(argc, argv, firstArgument, "triple") ||
+         hasMCOption(argc, argv, firstArgument, "arch"))) {
+      std::cerr << "LLVM: use either -compile-target or the assembler's --triple/--arch\n";
       return 2;
     }
     if ((isClangDriver(requested) || isFlangDriver(requested) || requested == "clangd") &&
@@ -2540,12 +3021,13 @@ int main(int argc, char **argv) {
       return runIncrementalClang(argc, argv, firstArgument, requested,
           selectedTarget ? compileTarget.Requested : "", MainExecutablePath,
           invokeBuildCompiler);
+    if (requested == "asm")
+      return runAssembler(argc, argv, firstArgument, selectedTarget ? &compileTarget : nullptr);
     return runBundle(bundle, requested, argc, argv, firstArgument, {},
                      selectedTarget ? &compileTarget : nullptr);
   }
   if (selectedTarget) {
-    std::cerr << "LLVM: -compile-target applies to clang, flang, and "
-                 "llc compiler commands\n";
+    std::cerr << "LLVM: embedded compiler '" << requested << "' was not found\n";
     return 2;
   }
   if (hasScript(requested))

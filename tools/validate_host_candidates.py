@@ -40,7 +40,7 @@ def system_dependencies(binary, platform):
     return libraries
 
 
-def validate(volume, platforms):
+def validate(volume, platforms, ref="main"):
     state = json.loads((volume / "native-validation.json").read_text())
     release = api("/releases/" + str(state["release"]))
     if not release["prerelease"] or release["tag_name"] != "host-probes-23.1.6":
@@ -84,7 +84,7 @@ def validate(volume, platforms):
     path = staging / ("native-candidates-" + digest[:16] + ".json")
     path.write_bytes(encoded)
     record = asset_for(path, digest)
-    body = {"ref": "main", "inputs": {"manifest_asset": record["name"],
+    body = {"ref": ref, "inputs": {"manifest_asset": record["name"],
                                       "manifest_sha256": record["sha256"]}}
     subprocess.run(["ghx", "api", "repos/Hexadecimall/LLVM-CLI/actions/workflows/native-probes.yml/dispatches",
                     "--method", "POST", "--body", json.dumps(body)], cwd=PROJECT, check=True)
@@ -94,5 +94,6 @@ def validate(volume, platforms):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("platform", nargs="+", choices=("linux", "windows"))
+    parser.add_argument("--ref", default="main", help="branch containing the native probe workflow")
     args = parser.parse_args()
-    validate(workspace(), args.platform)
+    validate(workspace(), args.platform, args.ref)

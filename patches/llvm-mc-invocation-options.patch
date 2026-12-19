@@ -1,0 +1,75 @@
+--- a/llvm/tools/llvm-mc/llvm-mc.cpp
++++ b/llvm/tools/llvm-mc/llvm-mc.cpp
+@@ -49,8 +49,6 @@
+ 
+ using namespace llvm;
+ 
+-static mc::RegisterMCTargetOptionsFlags MOF;
+-
+ static cl::OptionCategory MCCategory("MC Options");
+ 
+ static cl::opt<std::string> InputFilename(cl::Positional,
+@@ -127,17 +125,6 @@
+   OFT_AssemblyFile,
+   OFT_ObjectFile
+ };
+-static cl::opt<OutputFileType>
+-    FileType("filetype", cl::init(OFT_AssemblyFile),
+-             cl::desc("Choose an output file type:"),
+-             cl::values(clEnumValN(OFT_AssemblyFile, "asm",
+-                                   "Emit an assembly ('.s') file"),
+-                        clEnumValN(OFT_Null, "null",
+-                                   "Don't emit anything (for timing purposes)"),
+-                        clEnumValN(OFT_ObjectFile, "obj",
+-                                   "Emit a native object ('.o') file")),
+-             cl::cat(MCCategory));
+-
+ static cl::list<std::string> IncludeDirs("I",
+                                          cl::desc("Directory of include files"),
+                                          cl::value_desc("directory"),
+@@ -154,16 +141,6 @@
+                cl::desc("Target triple to assemble for, "
+                         "see -version for available targets"),
+                cl::cat(MCCategory));
+-
+-static cl::opt<std::string>
+-    MCPU("mcpu",
+-         cl::desc("Target a specific cpu type (-mcpu=help for details)"),
+-         cl::value_desc("cpu-name"), cl::init(""), cl::cat(MCCategory));
+-
+-static cl::list<std::string>
+-    MAttrs("mattr", cl::CommaSeparated,
+-           cl::desc("Target specific attributes (-mattr=help for details)"),
+-           cl::value_desc("a1,+a2,-a3,..."), cl::cat(MCCategory));
+ 
+ static cl::opt<bool> PIC("position-independent",
+                          cl::desc("Position independent"), cl::init(false),
+@@ -385,6 +362,28 @@
+ int main(int argc, char **argv) {
+   InitLLVM X(argc, argv);
+ #endif
++
++  // LLD's late CodeGen flag registration uses these option names too.
++  // Register them only when the multicall binary runs the assembler.
++  static mc::RegisterMCTargetOptionsFlags MOF;
++  static cl::opt<OutputFileType>
++      FileType("filetype", cl::init(OFT_AssemblyFile),
++               cl::desc("Choose an output file type:"),
++               cl::values(clEnumValN(OFT_AssemblyFile, "asm",
++                                     "Emit an assembly ('.s') file"),
++                          clEnumValN(OFT_Null, "null",
++                                     "Don't emit anything (for timing purposes)"),
++                          clEnumValN(OFT_ObjectFile, "obj",
++                                     "Emit a native object ('.o') file")),
++               cl::cat(MCCategory));
++  static cl::opt<std::string>
++      MCPU("mcpu",
++           cl::desc("Target a specific cpu type (-mcpu=help for details)"),
++           cl::value_desc("cpu-name"), cl::init(""), cl::cat(MCCategory));
++  static cl::list<std::string>
++      MAttrs("mattr", cl::CommaSeparated,
++             cl::desc("Target specific attributes (-mattr=help for details)"),
++             cl::value_desc("a1,+a2,-a3,..."), cl::cat(MCCategory));
+ 
+   // Initialize targets and assembly printers/parsers.
+   llvm::InitializeAllTargetInfos();

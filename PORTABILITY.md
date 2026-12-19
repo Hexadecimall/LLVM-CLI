@@ -68,6 +68,16 @@ The [validation pre-release](https://github.com/Hexadecimall/LLVM-CLI/releases/t
 contains the checked Linux and Windows core executables. The full suite
 inventory and stable installer assets for those hosts remain pending.
 
+The x86-64 Linux and Windows core prebuilds include `llvm asm`, LLVM MC, and
+LLD in one executable. The native runners compiled and ran translations of
+ARM64 Linux and Microsoft ARMASM source with an empty `PATH`. They also
+cross-linked x86-64 MASM and exercised embedded C/C++ compilation and shared
+library linking. [Assembly validation run](https://github.com/Hexadecimall/LLVM-CLI/actions/runs/50503290970)
+
+The host cores import system libraries and ship their target headers and
+runtimes in the executable. Full tool inventory parity with macOS and stable
+installer assets remain pending on Linux and Windows.
+
 The [native probe run](https://github.com/Hexadecimall/LLVM-CLI/actions/runs/45874191759)
 executed locally cross-built C++ programs on Ubuntu 24.04 and Windows Server
 2022. Both passed constructor/destructor, exception, thread, and thread-local

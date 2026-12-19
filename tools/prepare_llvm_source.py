@@ -11,6 +11,8 @@ import subprocess
 import tarfile
 
 
+from recovered_paths import build_input
+
 PROJECT = Path(__file__).resolve().parent.parent
 RELEASE = json.loads((PROJECT / "config/llvm-release.json").read_text())
 
@@ -59,9 +61,28 @@ def local_changes(archive, source, exclude=()):
     return "".join(patches)
 
 
+def add_cross_host_mc(candidate):
+    source = candidate / "llvm/tools/llvm-mc"
+    cmake_ready = "LLVM_MC_DRIVER" in (source / "CMakeLists.txt").read_text()
+    driver = (source / "llvm-mc.cpp").read_text()
+    driver_ready = "int llvm_mc_main(" in driver
+    if cmake_ready != driver_ready:
+        raise RuntimeError("the LLVM MC multicall patch is only partly applied")
+    pending = []
+    if not cmake_ready:
+        pending.append("llvm-mc-cross-host-driver.patch")
+    if "  static mc::RegisterMCTargetOptionsFlags MOF;" not in driver:
+        pending.append("llvm-mc-invocation-options.patch")
+    for name in pending:
+        command = ["patch", "--batch", "--forward", "-p1", "-i",
+                   str(PROJECT / "patches" / name)]
+        subprocess.run([*command, "--dry-run"], cwd=candidate, check=True)
+        subprocess.run(command, cwd=candidate, check=True)
+
+
 def prepare(workspace, resume_reviewed=False):
     version = RELEASE["version"]
-    baseline = PROJECT / "recovered/piper-llvm"
+    baseline = build_input(PROJECT, "piper-llvm")
     source = baseline / f'llvm-project-{RELEASE["baseline_version"]}.src'
     old_archive = baseline / f'llvm-project-{RELEASE["baseline_version"]}.src.tar.xz'
     candidate = workspace / "source"
@@ -69,6 +90,7 @@ def prepare(workspace, resume_reviewed=False):
     if ready.exists():
         if json.loads(ready.read_text())["sha256"] != RELEASE["source_sha256"]:
             raise RuntimeError("workspace source belongs to a different release")
+        add_cross_host_mc(candidate)
         print(f"Reusing prepared LLVM {version} source", flush=True)
         return
     if candidate.exists():
@@ -80,6 +102,7 @@ def prepare(workspace, resume_reviewed=False):
                 raise RuntimeError("reviewed source does not match the pinned version")
         if list(candidate.rglob("*.rej")):
             raise RuntimeError("unresolved patch rejects remain")
+        add_cross_host_mc(candidate)
         ready.write_text(json.dumps({"version": version, "sha256": RELEASE["source_sha256"],
                                     "reviewed_resume": True}, indent=2) + "\n")
         return
@@ -160,6 +183,7 @@ def prepare(workspace, resume_reviewed=False):
                  "llvm-windows-embedding.patch", "lld-macho-embedded-library-paths.patch"):
         subprocess.run(["patch", "--batch", "--forward", "-p1", "-i",
                         str(PROJECT / "patches" / name)], cwd=candidate, check=True)
+    add_cross_host_mc(candidate)
     ready.write_text(json.dumps({"version": version, "sha256": RELEASE["source_sha256"],
                                 "reused_files": reused, "updated_files": written}, indent=2) + "\n")
     print(f"LLVM {version}: reused {reused} files; updated {written}", flush=True)

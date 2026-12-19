@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 
+from recovered_paths import windows_target_resources
 from macos_build import PROJECT, workspace, build_environment
 
 
@@ -17,8 +18,7 @@ def check(volume, compiler, platform):
     root = volume / "runtime-work" / (platform + "-gnu")
     runtime = root / "cxx"
     windows = platform == "windows"
-    target = (PROJECT / "recovered/llvm-all/inmemory/payload/root/targets/x86_64-windows-gnu"
-              if windows else root / "target")
+    target = windows_target_resources(PROJECT, volume) if windows else root / "target"
     library = target / ("lib" if windows else "usr/lib")
     command = [str(compiler), "c++", "-compile-target", "x86_64-" + platform + "-gnu",
                "--sysroot=" + str(target), "-std=c++23", "-O3", "-nostdinc++",

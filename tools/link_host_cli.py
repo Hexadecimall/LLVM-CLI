@@ -13,6 +13,7 @@ import subprocess
 import tarfile
 from urllib.request import urlopen
 
+from recovered_paths import build_input, relocate, windows_target_resources
 from macos_build import PROJECT, workspace, build_environment
 from rename_entry import rename_entry
 
@@ -36,11 +37,17 @@ def compression_source(volume):
     if hashlib.sha256(archive.read_bytes()).hexdigest() != ZSTD_SHA256:
         raise ValueError("retained zstd archive checksum mismatch")
     with tarfile.open(archive) as upstream:
-        for member in upstream.getmembers():
+        library_members = []
+        for member in upstream:
             path = Path(member.name)
-            if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
+            if path.is_absolute() or ".." in path.parts:
+                raise ValueError("unexpected path in zstd source archive")
+            if path.parts[:2] != (source.name, "lib"):
+                continue
+            if not (member.isfile() or member.isdir()):
                 raise ValueError("unexpected path or link in zstd source archive")
-        upstream.extractall(source.parent)
+            library_members.append(member)
+        upstream.extractall(source.parent, members=library_members)
     return source / "lib"
 
 def reuse(source, destination):
@@ -81,7 +88,7 @@ def core_tools(build):
 
 def stage_payload(volume, build, output, packer, run):
     payload = output / "payload"
-    retained = PROJECT / "recovered/llvm-all/inmemory/payload/root"
+    retained = build_input(PROJECT, "llvm-all") / "inmemory/payload/root"
     overlay = volume / "overlay/root"
     for targets in (retained / "targets", overlay / "targets"):
         stage_tree(targets, payload / "root/targets")
@@ -113,7 +120,7 @@ def stage_payload(volume, build, output, packer, run):
     for name in core_tools(build):
         (aliases / name).write_text("llvm")
     for name in ("ar", "nm", "objcopy", "objdump", "ranlib", "readelf", "readobj", "strip",
-                 "size", "lipo", "lib", "dlltool", "rc", "windres", "addr2line", "symbolizer"):
+                 "size", "lipo", "lib", "dlltool", "rc", "windres", "addr2line", "symbolizer", "mc"):
         if (aliases / name).exists():
             (aliases / ("llvm-" + name)).write_text("llvm")
     pack = output / "LLVM.pack"
@@ -128,7 +135,7 @@ def compiler_commands(build, compiler):
     # dependencies that CMake selected. Paths remain relative to build/tools.
     recipe = build / "tools/CMakeFiles/llvm-driver.dir/link.txt"
     commands = [shlex.split(line) for line in recipe.read_text().splitlines() if line.strip()]
-    link = commands[-1]
+    link = [relocate(token, PROJECT) for token in commands[-1]]
     if link[:2] != [str(compiler), "c++"]:
         raise RuntimeError("the LLVM driver link recipe needs the configured LLVM-CLI")
     flags = []
@@ -150,7 +157,7 @@ def link_cli(volume, platform, compiler, prepare_only, refresh_pack=False):
     flags, link = compiler_commands(build, compiler)
     environment = build_environment(volume)
     compression = compression_source(volume)
-    bzip = PROJECT / "recovered/llvm-all/deps-src/bzip2-1.0.8"
+    bzip = build_input(PROJECT, "llvm-all") / "deps-src/bzip2-1.0.8"
 
     with (host / "image.log").open("a") as log:
         def run(command, cwd=None):
@@ -170,7 +177,8 @@ def link_cli(volume, platform, compiler, prepare_only, refresh_pack=False):
         c_sources += [bzip / (name + ".c") for name in
                       ("blocksort", "huffman", "crctable", "randtable", "compress", "decompress", "bzlib")]
         for path in c_sources + [PROJECT / "tools" / name for name in
-                                 ("llvm-memory.cpp", "native-wrappers.cpp", "incremental-build.cpp")]:
+                                 ("llvm-memory.cpp", "native-wrappers.cpp", "incremental-build.cpp",
+                                  "portable-asm.cpp")]:
             obj = output / (path.stem + ".o")
             cpp = path.suffix == ".cpp"
             cpp_flags = ["-nostdinc++", "-std=c++23", "-fvisibility=hidden"] if cpp else []
@@ -202,7 +210,19 @@ def link_cli(volume, platform, compiler, prepare_only, refresh_pack=False):
             objects.extend("-Wl,--export-dynamic-symbol=" + name for name in exported)
             link = [str(core) if token.endswith("/llvm-driver.cpp.o") else token for token in link]
         else:
-            objects.append("-L" + str(volume / "runtime-work/windows-gnu/imports"))
+            imports = volume / "runtime-work/windows-gnu/imports"
+            target_libs = windows_target_resources(PROJECT, volume) / "lib"
+            objects.extend(["-L" + str(imports), "-L" + str(target_libs)])
+            for index, token in enumerate(link):
+                if not token.startswith("@"):
+                    continue
+                response = build / "tools" / token[1:]
+                original = response.read_text()
+                relocated = relocate(original, PROJECT)
+                if relocated != original:
+                    replacement = output / response.name
+                    replacement.write_text(relocated)
+                    link[index] = "@" + str(replacement)
             resource = output / "LLVM.rc"
             resource.write_text('1 RCDATA "' + pack.as_posix() + '"\n')
             packed = output / "LLVM.res"

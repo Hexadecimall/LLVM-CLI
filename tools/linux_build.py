@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 
+from recovered_paths import windows_target_resources
 from macos_build import PROJECT, workspace, build_environment
 from build_cache import restore_build_cache
 from remap_embedded_dependencies import remap
@@ -39,7 +40,7 @@ def configure(volume, compiler, platform="linux"):
         "-D__GLIBC_MINOR__=17", path_map,
     ]
     if windows:
-        target = PROJECT / "recovered/llvm-all/inmemory/payload/root/targets/x86_64-windows-gnu"
+        target = windows_target_resources(PROJECT, volume)
         library = target / "lib"
         compile_flags = ["-compile-target", "x86_64-windows-gnu", "--sysroot=" + str(target), path_map]
         startup = ["-nostdlib", str(library / "crt2.obj"), "-Wl,--entry,mainCRTStartup",

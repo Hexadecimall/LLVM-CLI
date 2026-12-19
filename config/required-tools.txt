@@ -9,6 +9,7 @@ analyze-cc
 ar
 archive
 as
+asm
 bat-dump
 bbc
 bcanalyzer

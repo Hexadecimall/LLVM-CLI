@@ -11,11 +11,11 @@ import shutil
 import struct
 import subprocess
 import sys
-from recovered_paths import recorded_home_paths, relocate
+from recovered_paths import build_input, recorded_home_paths, relocate
 
 PROJECT = Path(__file__).resolve().parent.parent
 TOOLS = PROJECT / "tools"
-WORK = PROJECT / "recovered/llvm-all"
+WORK = build_input(PROJECT, "llvm-all")
 BUILD = Path(os.environ.get("LLVM_CLI_NATIVE_BUILD_DIR", WORK / "build")).resolve()
 IMAGE = Path(os.environ.get("LLVM_CLI_IMAGE_DIR", WORK / "inmemory")).resolve()
 PAYLOAD = Path(os.environ.get("LLVM_CLI_PAYLOAD_DIR", WORK / "inmemory/payload")).resolve()
@@ -87,7 +87,7 @@ def resign_payload_machos(root: Path, changed: set[Path]) -> None:
                 run(["codesign", "-s", "-", "--force", str(path)])
 
 
-def core_link_command(container: Path, wrappers: Path, builder: Path, pack: Path,
+def core_link_command(container: Path, wrappers: Path, builder: Path, assembler: Path, pack: Path,
                       output: Path) -> list[str]:
     cache_percent = os.environ.get("LLVM_CLI_LTO_CACHE_PERCENT", "5")
     if cache_percent not in {"1", "2", "3", "4", "5"}:
@@ -101,7 +101,7 @@ def core_link_command(container: Path, wrappers: Path, builder: Path, pack: Path
     ]
     command = [tokens[0], "-nostdlib++"]
     command.extend(f"-Wl,-exported_symbol,{symbol}" for symbol in exported)
-    command.extend([str(container), str(wrappers), str(builder)])
+    command.extend([str(container), str(wrappers), str(builder), str(assembler)])
     skip = False
     for raw_token in tokens[1:]:
         token = relocated(raw_token)
@@ -144,12 +144,12 @@ def missing_build_inputs() -> list[Path]:
         STDLIB / "libunwind.a", WORK / "deps/lib/libbz2.a",
     ]
     generated = {IMAGE / "objects" / name for name in (
-        "llvm-memory.o", "native-wrappers.o", "incremental-build.o")}
+        "llvm-memory.o", "native-wrappers.o", "incremental-build.o", "portable-asm.o")}
     if CORE_LINK.is_file():
         command = core_link_command(
             IMAGE / "objects/llvm-memory.o",
             IMAGE / "objects/native-wrappers.o",
-            IMAGE / "objects/incremental-build.o", PACK, OUTPUT)
+            IMAGE / "objects/incremental-build.o", IMAGE / "objects/portable-asm.o", PACK, OUTPUT)
         required.extend(Path(token) for token in command[1:]
                         if not token.startswith("-") and
                         token.endswith((".o", ".a", ".tbd", ".dylib", ".so")) and
@@ -200,6 +200,7 @@ def main() -> int:
     container = objects / "llvm-memory.o"
     wrappers = objects / "native-wrappers.o"
     builder = objects / "incremental-build.o"
+    assembler = objects / "portable-asm.o"
 
     version_flags = []
     common_flags = ["-flto=thin", "-ffile-prefix-map=" + str(PROJECT) + "=/__llvm-src"]
@@ -226,12 +227,13 @@ def main() -> int:
         f"-I{TOOLS}", f"-I{WORK / 'deps/include'}", "-c",
         str(TOOLS / "native-wrappers.cpp"), "-o", str(wrappers),
     ])
-    run([
-        compiler, "-std=c++23", "-O3", "-fvisibility=hidden",
-        *common_flags,
-        f"-I{TOOLS}", "-c", str(TOOLS / "incremental-build.cpp"),
-        "-o", str(builder),
-    ])
+    for obj in (builder, assembler):
+        run([
+            compiler, "-std=c++23", "-O3", "-fvisibility=hidden",
+            *common_flags,
+            f"-I{TOOLS}", "-c", str(TOOLS / obj.with_suffix(".cpp").name),
+            "-o", str(obj),
+        ])
     if args.reuse_pack:
         with PACK.open("rb") as handle:
             header = handle.read(24)
@@ -249,7 +251,7 @@ def main() -> int:
     if shutil.disk_usage(IMAGE).free < required:
         raise RuntimeError("insufficient workspace space for final linking; "
                            "the completed payload pack was preserved")
-    run(core_link_command(container, wrappers, builder, PACK, OUTPUT))
+    run(core_link_command(container, wrappers, builder, assembler, PACK, OUTPUT))
     PACK.unlink()
     scrub_private_paths(OUTPUT)
     run(["codesign", "-s", "-", "--force", str(OUTPUT)])
