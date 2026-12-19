@@ -24,6 +24,11 @@
 #include <unistd.h>
 #endif
 
+#ifdef LLVM_CLI_EMBED_BZIP_COMMANDS
+extern "C" int LLVM_bzip2_main(int argc, char **argv);
+extern "C" int LLVM_bzip2recover_main(int argc, char **argv);
+#endif
+
 namespace {
 
 std::vector<char> readStream(std::istream &input) {
@@ -512,15 +517,35 @@ int runSetXcodeAnalyzer(int argc, char **argv, int firstArgument) {
 
 } // namespace
 
+std::span<const std::string_view> nativeWrapperNames() {
+  static constexpr std::string_view names[] = {
+      "bzmore", "bzless", "bzgrep", "bzegrep", "bzfgrep", "bzdiff", "bzcmp",
+#ifdef __APPLE__
+      "curl-config", "xml2-config", "set-xcode-analyzer",
+#endif
+#ifdef LLVM_CLI_EMBED_BZIP_COMMANDS
+      "bzip2", "bzip2recover", "bunzip2", "bzcat",
+#endif
+  };
+  return names;
+}
+
 bool isNativeWrapper(const std::string &name) {
-  return name == "bzmore" || name == "bzless" || name == "bzgrep" ||
-         name == "bzegrep" || name == "bzfgrep" || name == "bzdiff" ||
-         name == "bzcmp" || name == "curl-config" || name == "xml2-config" ||
-         name == "set-xcode-analyzer";
+  return std::ranges::find(nativeWrapperNames(), name) != nativeWrapperNames().end();
 }
 
 int runNativeWrapper(const std::string &name, int argc, char **argv,
                      int firstArgument) {
+#ifdef LLVM_CLI_EMBED_BZIP_COMMANDS
+  if (name == "bzip2" || name == "bzip2recover" || name == "bunzip2" || name == "bzcat") {
+    std::string program = name;
+    std::vector<char *> arguments{program.data()};
+    arguments.insert(arguments.end(), argv + firstArgument, argv + argc);
+    arguments.push_back(nullptr);
+    const auto entry = name == "bzip2recover" ? LLVM_bzip2recover_main : LLVM_bzip2_main;
+    return entry(static_cast<int>(arguments.size() - 1), arguments.data());
+  }
+#endif
   if (name == "bzmore" || name == "bzless")
     return writeExpanded(name, argc, argv, firstArgument);
   if (name == "bzgrep" || name == "bzegrep" || name == "bzfgrep")

@@ -172,6 +172,17 @@ def link_cli(volume, platform, compiler, prepare_only, refresh_pack=False):
         objects = []
         c_flags = flags + ["-O3", "-flto=thin", "-DZSTD_DISABLE_ASM=1",
                            "-I" + str(compression), "-I" + str(bzip)]
+        for name in ("bzip2", "bzip2recover"):
+            obj = output / (name + ".o")
+            source = bzip / (name + ".c")
+            if name == "bzip2recover":
+                # Upstream uses an old GNU printf extension for unsigned long long.
+                normalized = output / source.name
+                normalized.write_text(source.read_text().replace('"%Lu"', '"%llu"'))
+                source = normalized
+            run([compiler, "cc", *c_flags, "-Dmain=LLVM_" + name + "_main",
+                 "-DprogName=LLVM_" + name + "_program_name", "-c", source, "-o", obj])
+            objects.append(str(obj))
         c_sources = sorted((compression / "common").glob("*.c"))
         c_sources += sorted((compression / "decompress").glob("*.c"))
         c_sources += [bzip / (name + ".c") for name in
@@ -182,6 +193,8 @@ def link_cli(volume, platform, compiler, prepare_only, refresh_pack=False):
             obj = output / (path.stem + ".o")
             cpp = path.suffix == ".cpp"
             cpp_flags = ["-nostdinc++", "-std=c++23", "-fvisibility=hidden"] if cpp else []
+            if path.name == "native-wrappers.cpp":
+                cpp_flags.append("-DLLVM_CLI_EMBED_BZIP_COMMANDS")
             run([compiler, "c++" if cpp else "cc", *c_flags, *cpp_flags, "-c", path, "-o", obj])
             objects.append(str(obj))
         if prepare_only:

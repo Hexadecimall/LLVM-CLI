@@ -392,6 +392,12 @@ bool isCompilerCommand(std::string_view name) {
          isMachineCodeCommand(name);
 }
 
+constexpr std::string_view CompileTargetHelp =
+    "  -compile-target <arch-os[-abi]>  Select the output target.\n"
+    "      For example: arm64-macos, x86_64-linux-musl, x86_64-windows-gnu, wasm32-wasi.\n"
+    "      Full LLVM triples such as x86_64-unknown-linux-gnu also work.\n"
+    "      Run llvm compile-targets for target and runtime coverage.\n";
+
 struct CompileTarget {
   std::string Requested;
   std::string Triple;
@@ -865,6 +871,19 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
               std::string_view symbolOverride = {},
               const CompileTarget *compileTarget = nullptr,
               bool rawAssembly = false) {
+  if (isCompilerCommand(invokedName)) {
+    constexpr std::array helpFlags{"--help", "-help", "-h", "--help-hidden",
+                                   "-help-hidden", "/?"};
+    if (std::ranges::any_of(helpFlags, [&](std::string_view flag) {
+          return hasArgument(argc, argv, firstArgument, flag);
+        })) {
+      std::cout << "LLVM-CLI options\n" << CompileTargetHelp;
+      if (invokedName == "clang" || invokedName == "clang++")
+        std::cout << "  -incremental     Rebuild changed sources and dependencies.\n"
+                     "  -build-dir PATH  Choose where incremental objects are kept.\n";
+      std::cout << '\n' << std::flush;
+    }
+  }
   if (bundleName == "lldb" || bundleName == "lldb-dap" ||
       bundleName == "lldb-mcp" || bundleName == "python3.14") {
     if (!configureEmbeddedPython()) {
@@ -979,8 +998,11 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
   std::array<std::string, 4> targetIncludes;
   std::deque<std::string> targetRuntimeFiles;
   std::deque<std::string> targetCppOptions;
+  std::string clangCLHelp = "/?";
   for (int index = firstArgument; index < argc; ++index)
-    arguments.push_back(argv[index]);
+    arguments.push_back(invokedName == "clang-cl" && index == firstArgument &&
+                                std::string_view(argv[index]) == "--help"
+                            ? clangCLHelp.data() : argv[index]);
   const std::size_t originalArgumentsEnd = arguments.size();
   const bool recursiveFrontend = firstArgument < argc &&
       (std::string_view(argv[firstArgument]).starts_with("-cc1") ||
@@ -1398,19 +1420,22 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
 void printAssemblerHelp() {
   std::cout <<
       "LLVM-CLI embedded assembler and linker\n"
-      "Usage: llvm asm [-compile-target <target>] [options] FILE...\n"
+      "Usage: llvm asm [options] FILE...\n"
+      << CompileTargetHelp <<
       "  -o FILE              Write an executable, or an object for .o/.obj\n"
       "  -c                   Assemble without linking\n"
       "  --link               Link an executable regardless of its suffix\n"
       "  --entry SYMBOL       Select the link entry point\n"
-      "  --input-target TRIPLE Translate x86-64 or ARM64 Linux, macOS, or Windows assembly\n"
+      "  --input-target <arch-os[-abi]>  Select the source assembly's CPU and OS ABI.\n"
+      "      For example: x86_64-linux-gnu, arm64-macos, aarch64-windows-msvc.\n"
+      "      Supported source CPUs are x86-64 and ARM64 on Linux, macOS, or Windows.\n"
       "  --source-entry LABEL  Start translation at an explicit source label\n"
       "  --syntax DIALECT      Select auto, intel, att, masm, unified, or armasm\n"
       "  --define NAME=VALUE   Define an assembly constant for translation\n"
       "  --emit TYPE           Write executable, object, assembly, or llvm-ir output\n"
       "  -O0..-O3, -Os, -Oz    Optimize translated code (default -O2)\n"
-      "  --optimize LEVEL     Set 0, 1, 2, 3, s, z, or max\n"
-      "  --lto[=thin|full]    Enable link-time optimization\n"
+      "  --optimize LEVEL     Set 0, 1, 2, 3, s, z, or max (-O3 and full LTO for links)\n"
+      "  --lto[=thin|full|off] Override link-time optimization for translation\n"
       "  --cpu NAME           Select the target CPU\n"
       "  --linker-arg ARG     Forward one argument to the embedded linker\n"
       "  -g                   Include source-level debug information\n"
@@ -1475,6 +1500,7 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
   std::string_view output, inputTarget, entry, sourceEntry, fileType, cpu, syntax;
   bool explicitLink = false, objectOnly = false, endOptions = false;
   bool portable = false, llvmIR = false, optimized = false, requestedLTO = false;
+  bool maximumOptimization = false, explicitLTO = false;
   bool debugLines = false;
   for (int index = first; index < argc; ++index) {
     const std::string_view arg(argv[index]);
@@ -1497,7 +1523,8 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
           return 2;
         }
         arguments.emplace_back(value == "off" ? "-fno-lto" : "-flto=" + std::string(value));
-        requestedLTO |= value != "off";
+        explicitLTO = true;
+        requestedLTO = value != "off";
         continue;
       }
       if (name == "--input-target" || name == "--entry" || name == "--filetype" ||
@@ -1534,6 +1561,7 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
             return 2;
           }
           optimized = true;
+          maximumOptimization = value == "max";
           arguments.emplace_back("-O" + std::string(value == "max" ? "3" : value));
         } else if (name == "--linker-arg") {
           arguments.emplace_back("-Xlinker");
@@ -1557,6 +1585,12 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
         }
         continue;
       }
+      constexpr std::array optimizationFlags{"-O", "-O0", "-O1", "-O2", "-O3", "-O4",
+                                             "-Og", "-Os", "-Oz", "-Ofast", "-Omax"};
+      if (std::ranges::find(optimizationFlags, arg) != optimizationFlags.end())
+        maximumOptimization = arg == "-Omax";
+      if (arg == "-flto" || arg.starts_with("-flto=") || arg == "-fno-lto")
+        explicitLTO = true;
       if (arg.starts_with("-g")) debugLines = arg != "-g0";
       constexpr std::array optionsWithValue{"-I", "-D", "-U", "-B", "-L", "-l", "-x",
           "-isysroot", "--sysroot", "--target", "-target", "-Xclang", "-Xlinker",
@@ -1574,6 +1608,11 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
   }
   if (!portable && (!sourceEntry.empty() || !syntax.empty() || !defines.empty() || llvmIR)) {
     std::cerr << "LLVM: asm: --source-entry, --syntax, --define, and LLVM IR output require --input-target\n";
+    return 2;
+  }
+  if (portable && !entry.empty()) {
+    std::cerr << "LLVM: asm: use --source-entry " << entry
+              << " to select a label in the source assembly when using --input-target\n";
     return 2;
   }
   const bool mcAction = hasMCOption(argc, argv, first, "show-encoding") ||
@@ -1650,12 +1689,14 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
       if (!parseCompileTarget(inputTarget, sourceTarget) ||
           (sourceTarget.Arch != "x86_64" && sourceTarget.Arch != "aarch64") ||
           (sourceTarget.Os != "linux" && sourceTarget.Os != "macos" && sourceTarget.Os != "windows")) {
-        std::cerr << "LLVM: asm: --input-target accepts x86-64 or ARM64 Linux, macOS, or Windows assembly\n";
+        std::cerr << "LLVM: asm: use --input-target <arch-os[-abi]> for x86-64 or ARM64 "
+                     "Linux, macOS, or Windows source (for example, aarch64-windows-msvc)\n";
         return 2;
       }
-      if (inputs.size() != 1 || preprocessed || mcAction || !entry.empty() ||
+      if (inputs.size() != 1 || preprocessed || mcAction ||
           (!fileType.empty() && fileType != "asm" && fileType != "obj")) {
-        std::cerr << "LLVM: asm: translation requires one raw assembly input and supports executable, object, and assembly output\n";
+        std::cerr << "LLVM: asm: translation requires one raw assembly input and supports executable, "
+                     "object, assembly, and LLVM IR output\n";
         return 2;
       }
       if (fileType == "asm")
@@ -1707,6 +1748,9 @@ int runAssembler(int argc, char **argv, int first, const CompileTarget *target) 
       options.emplace_back("c");
       if (!optimized && !hasArgumentPrefix(argc, argv, first, "-O"))
         options.emplace_back("-O2");
+      if (maximumOptimization && !explicitLTO && !assemblyOnly &&
+          !hasArgument(argc, argv, first, "-r"))
+        options.emplace_back("-flto=full");
       for (auto &argument : arguments)
         if (argument == "-Omax")
           argument = "-O3";
@@ -1850,6 +1894,8 @@ std::string shortcutTarget(std::string_view requested) {
 
 std::vector<std::string> toolNames() {
   std::vector<std::string> names{"llvm", "ld", "build", "licenses"};
+  for (const auto name : nativeWrapperNames())
+    names.emplace_back(name);
   if (!resolveTool("asm").empty())
     names.emplace_back("asm");
   for (const Entry &entry : Entries) {
@@ -1864,7 +1910,8 @@ std::vector<std::string> toolNames() {
       names.push_back(entry.Path.substr(8));
   }
   for (const auto &[shortcut, target] : Shortcuts)
-    names.emplace_back(shortcut);
+    if (!resolveTool(std::string(target)).empty() || hasScript(target))
+      names.emplace_back(shortcut);
   const std::size_t prefixedCount = names.size();
   for (std::size_t index = 0; index < prefixedCount; ++index)
     if (names[index].starts_with("llvm-") && names[index].size() > 5)
@@ -1938,15 +1985,15 @@ int printLicenses(std::string component) {
 
 void printHelp() {
   std::cout <<
-      "LLVM-CLI - the complete LLVM toolchain in one command\n\n"
+      "LLVM-CLI - embedded LLVM toolchain\n\n"
       "Usage:\n"
       "  llvm <tool> [arguments]       Run any embedded tool\n"
-      "  llvm <compiler> -compile-target <target> [arguments]\n"
+      "  llvm <compiler> -compile-target <arch-os[-abi]> [arguments]\n"
       "  llvm build [options] <sources...>  Incremental project build\n"
       "  llvm clang -incremental file.c -o app  Cache a Clang build\n"
       "  llvm run <tool> [arguments]   Explicit tool invocation\n\n"
       "Cross compilation:\n"
-      "  llvm cc -compile-target <arch-os-abi> file.c -c -o file.o\n"
+      "  llvm cc -compile-target x86_64-linux-musl file.c -c -o file.o\n"
       "  llvm cc -compile-target 'MIPS:BE:32:default' file.c -c\n"
       "  llvm c++ -compile-target <arch-os-abi> file.cpp -c\n"
       "  llvm c++ -O2 -compile-target <arch-os-abi> file.cpp -c\n"
@@ -1955,8 +2002,16 @@ void printHelp() {
       "  llvm asm -compile-target <arch-os-abi> file.s -o file.o\n"
       "  llvm compile-targets          Show target and linking support\n"
       "  llvm compile-targets ghidra   Show Ghidra processor mappings\n\n"
+      "Assembly and linking:\n"
+      "  llvm asm --input-target <arch-os[-abi]> -compile-target <arch-os[-abi]> FILE\n"
+      "    --input-target selects the source ABI, for example x86_64-linux-gnu.\n"
+      "    -compile-target selects the output, for example arm64-macos.\n"
+      "    --source-entry LABEL selects a label in the translated source.\n"
+      "    --optimize max uses -O3 and full LTO when linking a translation.\n"
+      "    Use llvm help asm for syntax, output, and LTO options.\n"
+      "  llvm lld --target <arch-os[-abi]> [linker arguments]\n\n"
       "Starting commands:\n"
-      "  help                          Show this help\n"
+      "  help [tool]                   Show usage and LLVM-CLI options\n"
       "  version                       Show LLVM-CLI and LLVM versions\n"
       "  update [--check]              Install a verified GitHub release\n"
       "  list [filter]                 List or search embedded commands\n"
@@ -2182,10 +2237,8 @@ bool printExtras(std::string requested = {}) {
       shortcut.empty() ? requested : shortcut);
   std::cout << requested << "\n  embedded tool: " << canonical << '\n';
   if (isCompilerCommand(canonical)) {
-    std::cout << "  added flag: -compile-target <arch-os-abi>\n"
-              << "  syntax: llvm " << requested
-              << " -compile-target <target> [arguments]\n"
-              << "  targets: llvm compile-targets\n";
+    std::cout << CompileTargetHelp << "  syntax: llvm " << requested
+              << " -compile-target <arch-os[-abi]> [arguments]\n";
     if (canonical == "clang" || canonical == "clang++")
       std::cout << "  added flag: -incremental (optional -build-dir PATH)\n";
   } else {
@@ -2686,8 +2739,8 @@ int main(int argc, char **argv) {
         if (!compileTarget.Error.empty())
           std::cerr << "LLVM: " << compileTarget.Error << '\n';
         else
-          std::cerr << "LLVM: expected -compile-target <arch-os-abi>, "
-                       "<LLVM triple>, or <Ghidra processor ID>\n";
+          std::cerr << "LLVM: expected -compile-target <arch-os[-abi]>, a full LLVM triple, "
+                       "or a Ghidra processor ID (for example, x86_64-linux-musl)\n";
         return 2;
       }
       selectedTarget = true;
@@ -2783,7 +2836,7 @@ int main(int argc, char **argv) {
     const std::string_view command(argv[1]);
     if (command == "--help" || command == "-h" || command == "help") {
       if (argc >= 3) {
-        if (!printToolInfo(argv[2])) {
+        if (!printExtras(argv[2]) && !printToolInfo(argv[2])) {
           std::cerr << "LLVM: unknown tool '" << argv[2] << "'\n";
           return 1;
         }
@@ -3030,7 +3083,7 @@ int main(int argc, char **argv) {
     std::cerr << "LLVM: embedded compiler '" << requested << "' was not found\n";
     return 2;
   }
-  if (hasScript(requested))
+  if (hasScript(requested) || isNativeWrapper(requested))
     return runScript(requested, argc, argv, firstArgument);
   {
     std::cerr << "LLVM: embedded tool '" << requested << "' was not found\n";

@@ -101,6 +101,28 @@ jobs:
                       invoke(['as', str(ir), '-o', 'probe.bc'])
                       invoke(['llvm-link', 'probe.bc', '-o', 'linked.bc'])
                       assert 'ret i32 42' in invoke(['dis', 'linked.bc', '-o', '-'])
+                  if 'FileCheck' in available:
+                      checks = Path('checks.txt')
+                      checks.write_text('CHECK: embedded check\n')
+                      check_input = Path('check-input.txt')
+                      check_input.write_text('embedded check\n')
+                      invoke(['FileCheck', str(checks), '--input-file=' + str(check_input)])
+                  if 'clang-format' in available:
+                      unformatted = Path('unformatted.cpp')
+                      unformatted.write_text('int    value = 42;\n')
+                      assert invoke(['clang-format', str(unformatted)]).strip() == 'int value = 42;'
+                  if 'bzip2' in available:
+                      import bz2
+                      payload = b'embedded bzip2\x00\r\n\xff'
+                      data = Path('bzip-input')
+                      data.write_bytes(payload)
+                      compressed = subprocess.check_output([str(executable), 'bzip2', '-c', str(data)],
+                                                           env=environment, timeout=60)
+                      assert bz2.decompress(compressed) == payload
+                      archive = Path('bzip-input.bz2')
+                      archive.write_bytes(compressed)
+                      assert subprocess.check_output([str(executable), 'bzcat', str(archive)],
+                                                     env=environment, timeout=60) == payload
                   source = Path('hello.c')
                   source.write_text('#include <stdio.h>\nint main(void) { puts("embedded hello"); }\n')
                   output = Path('hello.exe' if platform == 'windows' else 'hello').absolute()

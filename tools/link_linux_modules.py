@@ -9,6 +9,7 @@ import shutil
 import subprocess
 
 from build_native_bundles import active_link_files
+from audit_public import check_binary
 from macos_build import workspace, build_environment
 from rename_entry import rename_entry
 
@@ -35,7 +36,7 @@ def link_modules(volume, compiler, names):
     environment = build_environment(volume)
     with (host / "modules.log").open("a") as logfile:
         for name in names:
-            if not re.fullmatch(r"[a-z0-9_-]+", name) or name == "llvm" or name not in tools:
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", name) or name == "llvm" or name not in tools:
                 raise ValueError("no standalone LLVM executable recipe for " + name)
             cwd, command = tools[name]
             inputs = []
@@ -64,6 +65,8 @@ def link_modules(volume, compiler, names):
             link.append(str(loader))
             subprocess.run(link, cwd=cwd, env=environment, stdout=logfile,
                            stderr=subprocess.STDOUT, check=True)
+            if problems := check_binary(module):
+                raise ValueError("\n".join(problems))
             output = bundles / (name + ".bundle.zst")
             pending = work / (name + ".next.zst")
             subprocess.run([str(volume / "tools/llvm-pack"), "--compress", str(module), str(pending)],

@@ -17,6 +17,29 @@ BINARY = os.environ.get("LLVM_CLI_BINARY")
 
 @unittest.skipUnless(BINARY, "set LLVM_CLI_BINARY to the built host executable")
 class IncrementalBuildTests(unittest.TestCase):
+    def test_compile_target_is_documented_on_supported_help(self):
+        available = subprocess.check_output([BINARY, "list"], text=True, timeout=30).splitlines()
+        for tool in ("cc", "c++", "cpp", "clang", "clang-cl", "flang", "llc", "asm", "mc", "llvm-mc"):
+            if tool not in available:
+                continue
+            with self.subTest(tool=tool):
+                help_text = subprocess.check_output([BINARY, tool, "--help"], text=True, timeout=30)
+                self.assertIn("-compile-target <arch-os[-abi]>", help_text)
+                self.assertIn("x86_64-linux-musl", help_text)
+                if tool == "asm":
+                    self.assertIn("--input-target <arch-os[-abi]>", help_text)
+                    self.assertIn("aarch64-windows-msvc", help_text)
+        help_text = subprocess.check_output([BINARY, "nm", "--help"], text=True, timeout=30)
+        self.assertNotIn("-compile-target", help_text)
+        overview = subprocess.check_output([BINARY, "--help"], text=True, timeout=30)
+        self.assertIn("--input-target <arch-os[-abi]>", overview)
+        self.assertIn("--optimize max", overview)
+        clang = subprocess.check_output([BINARY, "help", "cc"], text=True, timeout=30)
+        self.assertIn("-compile-target <arch-os[-abi]>", clang)
+        self.assertIn("-incremental", clang)
+        asm = subprocess.check_output([BINARY, "help", "asm"], text=True, timeout=30)
+        self.assertIn("--source-entry LABEL", asm)
+
     def test_assembler_targets_and_lld_flavor(self):
         cases = (
             ("x86_64-linux-musl", b".text\nret\n", b"\x7fELF"),
@@ -262,6 +285,20 @@ written SPACE 4
             optimized = result.read_text()
             self.assertNotIn("optnone", optimized)
             self.assertIn("!DILocation", optimized)
+
+            plan = [BINARY, "asm", "--input-target", "arm64-macos", "-compile-target", "arm64-macos",
+                    "-Omax", root / "arm64-macos.s", "-###"]
+            for options, full_lto in (([], True), (["--lto=off"], False), (["-c"], False),
+                                      (["-O3"], False)):
+                trace = subprocess.run([*plan, *options], capture_output=True, text=True,
+                                       check=True, timeout=30).stderr
+                self.assertEqual("-flto=full" in trace, full_lto, trace)
+
+            wrong_entry = subprocess.run([BINARY, "asm", "--input-target", "arm64-macos",
+                                          "--entry", "_start", root / "arm64-macos.s", "-o", root / "bad"],
+                                         capture_output=True, text=True, timeout=30)
+            self.assertEqual(wrong_entry.returncode, 2)
+            self.assertIn("--source-entry _start", wrong_entry.stderr)
 
     @unittest.skipUnless(sys.platform == "darwin", "execute a native Darwin translation")
     def test_assembler_translates_linux_program_and_links_each_format(self):

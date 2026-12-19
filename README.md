@@ -51,19 +51,19 @@ when downloaded and run as a file; PowerShell accepts `-Version`,
 `-InstallDir`, and `-Force`. An existing unrelated `llvm` is not replaced
 unless replacement is explicitly forced.
 
-The macOS installer writes one lowercase `llvm` executable; an uppercase
-`LLVM` alias is added only on case-sensitive filesystems. Windows installs
-`llvm.exe`. No native Linux or Windows
-LLVM-CLI release is available yet. Cross-compiled output is not a substitute
-for a host-native CLI.
+macOS and Linux install one lowercase `llvm` executable with an uppercase
+`LLVM` alias on case-sensitive filesystems. Windows installs `llvm.exe`. On
+x86-64 Linux and Windows, the default installers use the core preview if the
+latest stable release lacks that host. The preview includes the embedded
+C/C++ toolchain and assembly tools. [Native installer preview](https://github.com/Hexadecimall/LLVM-CLI/releases/tag/native-preview-23.1.6)
 
 Starting with 1.8.0, `llvm update --check` checks GitHub for a newer native
 release; `llvm update` downloads, verifies, and atomically replaces the
 installed executable. Networking, TLS certificates, decompression, and hashing
 use embedded resources. It does not launch an installer, shell, or external
 download tool. A failed verification leaves the installed executable intact.
-The updater currently installs on macOS and Linux; Windows replacement still
-uses the PowerShell installer. No native Windows release is available yet.
+The embedded updater requires the Python bundle. For the Linux and Windows
+core previews, rerun the installer to install a newer package.
 
 For release preparation, run `python3 tools/prepare_release.py --gzip
 --output-dir release-assets --binary darwin-arm64=PATH_TO_NATIVE_LLVM` and upload every
@@ -152,7 +152,10 @@ llvm mc -compile-target x86_64-linux-musl --filetype=obj exit.s -o exit.o
 llvm lld --target x86_64-linux-musl -e _start exit.o -o exit-linux
 ```
 
-`--input-target` selects the source CPU and ABI. Translation accepts x86-64
+`--input-target <arch-os[-abi]>` describes the source CPU and ABI. For example,
+use `x86_64-linux-gnu` for x86-64 GNU/Linux assembly and
+`aarch64-windows-msvc` for Windows ARM64 assembly. `-compile-target <arch-os[-abi]>`
+selects the output, such as `arm64-macos`. Translation accepts x86-64
 and ARM64 Linux, macOS, and Windows assembly. Use Intel or AT&T syntax on
 x86-64, MASM for Windows x86-64, and unified syntax or `--syntax armasm` on
 ARM64. The ARMASM dialect supports common directives such as `AREA`, `EQU`,
@@ -165,9 +168,14 @@ process exit, and a set of common imported calls are supported. SIMD,
 arbitrary OS imports and syscalls, and specialized instruction sets remain
 in native assembly mode or require source changes.
 
+To link raw assembly with your own entry point, use `-nostdlib --entry SYMBOL`.
+Translations use `--source-entry LABEL` and link against the destination
+runtime. Embedded LLD also supports shared-library output with `-shared`.
+
 Translation defaults to `-O2`. Use `-O0` through `-O3`, `-Os`, `-Oz`, or
-`--optimize LEVEL` to choose the optimizer setting. `-Omax` selects `-O3`.
-`--lto=thin` or `--lto=full` enables link-time optimization, and `--cpu` picks
+`--optimize LEVEL` to choose the optimizer setting. `-Omax` and `--optimize max`
+select `-O3` and full LTO when linking a translation. Use `--lto=thin` or
+`--lto=off` to override the LTO mode. `--cpu` picks
 the destination CPU for tuning and instruction selection. Use `-g` to map
 translated instructions to source lines. `--emit=assembly` or
 `--emit=llvm-ir` writes an intermediate representation. `--linker-arg` and
