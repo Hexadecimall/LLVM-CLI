@@ -118,12 +118,13 @@ jobs:
                       assert invoke(['clang-format', str(unformatted)]).strip() == 'int value = 42;'
                   if 'clangd' in available or 'clang-tidy' in available:
                       analysis = Path('analysis.cpp')
-                      analysis.write_text('int main() { return 0; }\n')
+                      analysis.write_text('#include <stddef.h>\n'
+                                          'static_assert(sizeof(size_t) == sizeof(void*));\n')
                       if 'clangd' in available:
                           invoke(['clangd', '--check=' + str(analysis)])
                       if 'clang-tidy' in available:
                           invoke(['clang-tidy', str(analysis), '-checks=-*,readability-identifier-naming',
-                                  '--', '-xc++'])
+                                  '--', '-xc++', '-resource-dir=/__llvm/lib/clang/23'])
                   if 'bzip2' in available:
                       import bz2
                       assert 'bzip2' in invoke(['licenses', 'bzip2'])
