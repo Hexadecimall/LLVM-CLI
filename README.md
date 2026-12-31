@@ -195,7 +195,7 @@ an explicit external SDK using `SDKROOT` or `-isysroot`. The same embedded
 Darwin resources can be used by future Linux and Windows host editions.
 The x86-64 and AArch64 Linux musl targets include Zig's
 libc headers, startup objects, libc, and compiler runtimes; normal C programs
-link as static executables. The x86-64 Linux musl target also embeds libc++
+link as static executables. Both Linux musl targets also embed libc++
 headers, libc++abi, and libunwind for static C++ standard-library linking.
 Linux shared libraries link without pulling in the static musl archive; libc
 symbols they reference must be supplied by the target system at load time.
@@ -228,9 +228,9 @@ LLVM-CLI still adds `libSystem`, which macOS requires to load the executable.
 Clang's default C++ language mode is C++17 (`__cplusplus=201703L`); select
 C++26 with `-std=c++26` (`__cplusplus=202400L` in Clang 23).
 
-Windows C++ standard-library headers and libraries are not yet embedded, so
-`llvm c++ -target x86_64-windows-gnu` is not a complete hosted C++
-toolchain. C and freestanding C++ remain available.
+The macOS build includes hosted C++ for `x86_64-windows-gnu`. It links
+libc++ and its ABI runtime statically and uses Windows system DLLs for the
+platform runtime.
 
 `-target` selects the target for Clang, Flang, `llc`, `asm`, or `mc`. Flang 23 has
 target-specific lowering for fewer architectures than Clang, so some valid

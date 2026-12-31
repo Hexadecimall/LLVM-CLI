@@ -11,7 +11,7 @@
 #ifndef LLVM_CLI_LLVM_VERSION
 #define LLVM_CLI_LLVM_VERSION "23.1.6"
 #endif
-#define LLVM_CLI_VERSION "1.8.0"
+#define LLVM_CLI_VERSION "1.8.1"
 
 #include <algorithm>
 #include <array>
@@ -1219,7 +1219,7 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
       if (embeddedCpp &&
           !hasArgument(argc, argv, firstArgument, "-nostdinc++")) {
         arguments.push_back(const_cast<char *>("-nostdinc++"));
-        if (compileTarget->Requested.ends_with("-musl"))
+        if (compileTarget->Requested == "x86_64-linux-musl")
           for (std::string_view option : {
                  "-D_LIBCPP_ABI_VERSION=1",
                  "-D_LIBCPP_ABI_NAMESPACE=__1",
@@ -1309,6 +1309,21 @@ int runBundle(const std::string &bundleName, const std::string &invokedName,
             addRuntimeInput(targetRoot + "/lib/" + std::string(name));
         }
         if (compileTarget->Os == "windows") {
+          for (std::size_t index = 1; index < originalArgumentsEnd; ++index) {
+            const std::string_view option(arguments[index]);
+            if (option == "--") break;
+            if (!option.starts_with("-l") || option.size() == 2) continue;
+            const auto name = option.substr(2);
+            for (const std::string &library : {"lib" + std::string(name) + ".a",
+                                               std::string(name) + ".lib"}) {
+              auto path = targetRoot + "/lib/" + library;
+              if (findResolvedEntry(packedPathForVirtual(path))) {
+                targetCppOptions.emplace_back("-Wl," + std::move(path));
+                arguments[index] = targetCppOptions.back().data();
+                break;
+              }
+            }
+          }
           if (!hasArgumentPrefix(argc, argv, firstArgument, "-Wl,-e,") &&
               !hasArgumentPrefix(argc, argv, firstArgument, "-Wl,--entry")) {
             arguments.push_back(sharedLink

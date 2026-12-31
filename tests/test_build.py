@@ -449,6 +449,28 @@ following: .ascii "B"
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(subprocess.run([str(output)], timeout=10).returncode, 0)
 
+    @unittest.skipUnless(sys.platform == "darwin", "embedded cross-target C++ runtimes")
+    def test_hosted_cxx_runtime_for_arm_linux_and_windows(self):
+        validation = PROJECT / "validation"
+        validation.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=validation) as scratch:
+            root = Path(scratch)
+            source = root / "runtime.cpp"
+            source.write_text('#include <iostream>\n#include <stdexcept>\n#include <thread>\n'
+                              'int main() { std::thread worker([] { try { throw std::runtime_error("ok"); }'
+                              ' catch (const std::exception &error) { std::cout << error.what(); } });'
+                              ' worker.join(); }\n')
+            for target, output, magic, libraries in (
+                ("aarch64-linux-musl", root / "runtime", b"\x7fELF", []),
+                ("x86_64-windows-gnu", root / "runtime.exe", b"MZ", ["-lws2_32", "-ladvapi32"]),
+            ):
+                with self.subTest(target=target):
+                    compiled = subprocess.run([BINARY, "c++", "-target", target, "-std=c++20",
+                                               source, "-o", output, *libraries],
+                                              capture_output=True, text=True, timeout=40)
+                    self.assertEqual(compiled.returncode, 0, compiled.stderr)
+                    self.assertTrue(output.read_bytes().startswith(magic))
+
     def test_renamed_binary_remains_a_dispatcher(self):
         validation = PROJECT / "validation"
         validation.mkdir(exist_ok=True)

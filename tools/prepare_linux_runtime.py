@@ -103,7 +103,7 @@ def build_cxx_runtime(volume, root, compiler, flags, jobs, system="Linux",
     common = shlex.join(flags)
     command = ["cmake", "-S", volume / "source/runtimes", "-B", runtime,
                "-G", "Unix Makefiles", "-DCMAKE_SYSTEM_NAME=" + system,
-               "-DCMAKE_SYSTEM_PROCESSOR=x86_64", "-DCMAKE_BUILD_TYPE=Release",
+               "-DCMAKE_SYSTEM_PROCESSOR=" + triple.split("-", 1)[0], "-DCMAKE_BUILD_TYPE=Release",
                "-DCMAKE_C_COMPILER=" + str(compiler), "-DCMAKE_C_COMPILER_ARG1=cc",
                "-DCMAKE_CXX_COMPILER=" + str(compiler), "-DCMAKE_CXX_COMPILER_ARG1=c++",
                "-DCMAKE_ASM_COMPILER=" + str(compiler), "-DCMAKE_ASM_COMPILER_ARG1=cc",
@@ -123,7 +123,9 @@ def build_cxx_runtime(volume, root, compiler, flags, jobs, system="Linux",
                "-DLIBCXX_ABI_NAMESPACE=__1", "-DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=OFF",
                "-DLIBCXXABI_USE_LLVM_UNWINDER=ON", "-DLIBUNWIND_USE_COMPILER_RT=ON"]
     command += ["-DLLVM_APPEND_VC_REV=OFF", "-DCMAKE_DISABLE_FIND_PACKAGE_Git=ON"]
-    if system == "Linux":
+    if triple.endswith("-musl"):
+        command.append("-DLIBCXX_HAS_MUSL_LIBC=ON")
+    elif system == "Linux":
         # The glibc 2.17 import ABI predates this symbol. Static try-compiles
         # cannot detect that, so select libc++abi's upstream weak fallback.
         command.append("-DLIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL=OFF")
@@ -134,15 +136,55 @@ def build_cxx_runtime(volume, root, compiler, flags, jobs, system="Linux",
     return runtime
 
 
+def stage_cxx_runtime(runtime, target, musl_compiler=None):
+    headers = runtime / "include/c++/v1"
+    for path in headers.rglob("*"):
+        if path.is_file():
+            shared_file(path, target / "include/c++" / path.relative_to(headers))
+    for name in ("libc++.a", "libc++abi.a", "libunwind.a"):
+        source = runtime / "lib" / name
+        destination = target / "lib" / name
+        if musl_compiler is None:
+            shared_file(source, destination)
+        else:
+            # Upstream ELF autolinks pthread and dl. Musl provides both in libc.
+            pending = destination.with_suffix(".next.a")
+            subprocess.run([musl_compiler, "objcopy", "--remove-section=.deplibs",
+                            source, pending], check=True)
+            os.replace(pending, destination)
+
+
+def prepare_aarch64_musl(volume, compiler, jobs):
+    triple = "aarch64-linux-musl"
+    target = volume / "overlay/root/targets" / triple
+    root = volume / "runtime-work" / triple
+    root.mkdir(exist_ok=True)
+    flags = ["-target", triple, "-nostdlibinc"]
+    for layer in (triple, "generic-musl", "aarch64-linux-any", "any-linux-any"):
+        headers = target / "include" / layer
+        if not headers.is_dir():
+            raise RuntimeError(f"missing target C headers: {layer}")
+        flags += ["-isystem", str(headers)]
+    runtime = build_cxx_runtime(volume, root, compiler, flags, jobs, triple=triple)
+    stage_cxx_runtime(runtime, target, musl_compiler=compiler)
+    return runtime
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, default=Path(shutil.which("llvm") or "llvm"))
-    parser.add_argument("--zig", type=Path, required=True)
-    parser.add_argument("--zig-lib", type=Path, required=True)
+    parser.add_argument("--zig", type=Path)
+    parser.add_argument("--zig-lib", type=Path)
+    parser.add_argument("--aarch64-musl", action="store_true", help="build libc++ for retained ARM64 musl resources")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--c-only", action="store_true")
     args = parser.parse_args()
     if not 1 <= args.jobs <= 8:
         parser.error("--jobs must be between 1 and 8")
-    print(prepare(workspace(), args.compiler.absolute(), args.zig.absolute(),
-                  args.zig_lib.absolute(), args.jobs, not args.c_only))
+    if args.aarch64_musl:
+        print(prepare_aarch64_musl(workspace(), args.compiler.absolute(), args.jobs))
+    else:
+        if not args.zig or not args.zig_lib:
+            parser.error("GNU/Linux preparation requires --zig and --zig-lib")
+        print(prepare(workspace(), args.compiler.absolute(), args.zig.absolute(),
+                      args.zig_lib.absolute(), args.jobs, not args.c_only))

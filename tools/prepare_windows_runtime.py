@@ -9,7 +9,7 @@ import subprocess
 
 from recovered_paths import windows_target_resources
 from macos_build import PROJECT, RELEASE, workspace, build_environment
-from prepare_linux_runtime import build_cxx_runtime
+from prepare_linux_runtime import build_cxx_runtime, shared_file, stage_cxx_runtime
 
 def prepare_imports(volume, compiler, zig_lib):
     """Reuse upstream MinGW DLL exports and GUID definitions."""
@@ -47,6 +47,8 @@ def prepare_imports(volume, compiler, zig_lib):
         obj = imports / "uuid.obj"
         run([*cc, "-O3", "-c", sources / "libsrc/uuid.c", "-o", obj])
         run([compiler, "ar", "rcs", library, obj])
+    shared_file(imports / "libws2_32.a",
+                volume / "overlay/root/targets/x86_64-windows-gnu/lib/ws2_32.lib")
     return imports
 
 
@@ -61,6 +63,7 @@ def prepare(volume, compiler, jobs):
              "-ffile-prefix-map=" + str(PROJECT) + "=/__llvm-src"]
     runtime = build_cxx_runtime(volume, root, compiler, flags, jobs,
                                 system="Windows", triple="x86_64-windows-gnu")
+    stage_cxx_runtime(runtime, volume / "overlay/root/targets/x86_64-windows-gnu")
     (root / "resources.json").write_text(json.dumps({
         "llvm_version": RELEASE["version"], "target": "x86_64-windows-gnu",
         "project_compiler": "LLVM-CLI", "system_runtime": "Windows system DLLs",
